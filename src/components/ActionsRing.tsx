@@ -334,23 +334,28 @@ function OsdPill({
   );
 }
 
+function clampOverlayAnchor(x: number, y: number): { x: number; y: number } {
+  const margin = VIEW_SIZE / 2 + 6;
+  const w = window.innerWidth || VIEW_SIZE;
+  const h = window.innerHeight || VIEW_SIZE;
+  const cx = w > margin * 2 ? Math.min(w - margin, Math.max(margin, x)) : w / 2;
+  const cy = h > margin * 2 ? Math.min(h - margin, Math.max(margin, y)) : h / 2;
+  return { x: cx, y: cy };
+}
+
 export function ActionsRingOverlay() {
   const [mode, setMode] = useState<OverlayMode>({ kind: "hidden" });
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [pointerVec, setPointerVec] = useState({ dx: 0, dy: 0 });
   const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
+  const modeRef = useRef<OverlayMode>({ kind: "hidden" });
   const anchorRef = useRef<{ x: number; y: number } | null>(null);
   const pointerDrivenRef = useRef(false);
   const lastSyncedSliceRef = useRef<number | null | undefined>(undefined);
 
-  function clampAnchor(x: number, y: number): { x: number; y: number } {
-    const margin = VIEW_SIZE / 2 + 6;
-    const w = window.innerWidth || VIEW_SIZE;
-    const h = window.innerHeight || VIEW_SIZE;
-    const cx = w > margin * 2 ? Math.min(w - margin, Math.max(margin, x)) : w / 2;
-    const cy = h > margin * 2 ? Math.min(h - margin, Math.max(margin, y)) : h / 2;
-    return { x: cx, y: cy };
-  }
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -365,13 +370,15 @@ export function ActionsRingOverlay() {
         setAnchor(null);
         setActiveIndex(null);
         setPointerVec({ dx: 0, dy: 0 });
-        setMode({
+        const next: OverlayMode = {
           kind: "hold_progress",
           key: seq,
           totalMs: payload.total_ms,
           elapsedMs: payload.elapsed_ms,
           language: payload.language,
-        });
+        };
+        modeRef.current = next;
+        setMode(next);
       } else if (payload.type === "show") {
         seq += 1;
         const pointerDriven = Boolean(payload.pointer_driven || payload.preview);
@@ -382,7 +389,7 @@ export function ActionsRingOverlay() {
         setAnchor(null);
         setActiveIndex(null);
         setPointerVec({ dx: 0, dy: 0 });
-        setMode({
+        const next: OverlayMode = {
           kind: "ring",
           showId: seq,
           preview: payload.preview,
@@ -391,7 +398,9 @@ export function ActionsRingOverlay() {
           language: payload.language,
           items: payload.items,
           deadzonePx: payload.deadzone_px,
-        });
+        };
+        modeRef.current = next;
+        setMode(next);
       } else if (payload.type === "highlight") {
         // When OS native pointer drives hover, ignore unscaled raw evdev deltas so visual highlight stays 1:1.
         if (!pointerDrivenRef.current) {
@@ -403,19 +412,23 @@ export function ActionsRingOverlay() {
         pointerDrivenRef.current = false;
         anchorRef.current = null;
         setAnchor(null);
-        setMode({
+        const next: OverlayMode = {
           kind: "osd",
           key: seq,
           icon: payload.icon,
           title: payload.title,
           subtitle: payload.subtitle,
-        });
+        };
+        modeRef.current = next;
+        setMode(next);
       } else if (payload.type === "hide") {
         pointerDrivenRef.current = false;
         anchorRef.current = null;
         lastSyncedSliceRef.current = undefined;
         setAnchor(null);
-        setMode({ kind: "hidden" });
+        const next: OverlayMode = { kind: "hidden" };
+        modeRef.current = next;
+        setMode(next);
         setActiveIndex(null);
         setPointerVec({ dx: 0, dy: 0 });
       }
@@ -432,6 +445,67 @@ export function ActionsRingOverlay() {
     };
   }, []);
 
+  // Persistent window-level pointer listeners so Wayland's initial enter/motion event on map
+  // is never missed during React mount or hidden -> ring state transitions.
+  useEffect(() => {
+    function syncHover(currentMode: OverlayMode, idx: number | null) {
+      if (currentMode.kind !== "ring" || currentMode.preview || !currentMode.pointerDriven) return;
+      if (lastSyncedSliceRef.current === idx) return;
+      lastSyncedSliceRef.current = idx;
+      void invoke("set_ring_hover_slice", { index: idx });
+    }
+
+    function handlePointerCoords(clientX: number, clientY: number) {
+      const currentMode = modeRef.current;
+      if (currentMode.kind !== "ring") return;
+
+      let currentAnchor = anchorRef.current;
+      if (currentMode.fullscreenAnchor) {
+        // Ignore pre-maximize 360x360 coordinates before GTK finishes expanding to full monitor.
+        if (window.innerWidth <= VIEW_SIZE + 40 && window.innerHeight <= VIEW_SIZE + 40) {
+          return;
+        }
+        if (!currentAnchor) {
+          currentAnchor = clampOverlayAnchor(clientX, clientY);
+          anchorRef.current = currentAnchor;
+          setAnchor(currentAnchor);
+          setActiveIndex(null);
+          setPointerVec({ dx: 0, dy: 0 });
+          syncHover(currentMode, null);
+          return;
+        }
+      } else {
+        currentAnchor = {
+          x: (window.innerWidth || VIEW_SIZE) / 2,
+          y: (window.innerHeight || VIEW_SIZE) / 2,
+        };
+      }
+
+      if (!currentMode.pointerDriven) return;
+      const dx = clientX - currentAnchor.x;
+      const dy = clientY - currentAnchor.y;
+      const idx = resolveRingSliceIndex(dx, dy, currentMode.deadzonePx, currentMode.items.length);
+      setActiveIndex(idx);
+      setPointerVec({ dx, dy });
+      syncHover(currentMode, idx);
+    }
+
+    const onPointer = (e: PointerEvent) => handlePointerCoords(e.clientX, e.clientY);
+    const onMouse = (e: MouseEvent) => handlePointerCoords(e.clientX, e.clientY);
+
+    window.addEventListener("pointermove", onPointer, { passive: true });
+    window.addEventListener("mousemove", onMouse, { passive: true });
+    document.documentElement.addEventListener("pointerenter", onPointer, { passive: true });
+    document.documentElement.addEventListener("mouseenter", onMouse, { passive: true });
+
+    return () => {
+      window.removeEventListener("pointermove", onPointer);
+      window.removeEventListener("mousemove", onMouse);
+      document.documentElement.removeEventListener("pointerenter", onPointer);
+      document.documentElement.removeEventListener("mouseenter", onMouse);
+    };
+  }, []);
+
   // Fallback to viewport center ONLY if Wayland doesn't deliver a pointer event (e.g. cursor on another monitor).
   const ringShowId = mode.kind === "ring" && mode.fullscreenAnchor ? mode.showId : null;
   useEffect(() => {
@@ -445,7 +519,7 @@ export function ActionsRingOverlay() {
         anchorRef.current = fallback;
         setAnchor(fallback);
       }
-    }, 140);
+    }, 350);
     return () => window.clearTimeout(timer);
   }, [ringShowId]);
 
@@ -485,50 +559,9 @@ export function ActionsRingOverlay() {
     return <div className="h-full w-full bg-transparent" />;
   }
 
-  function syncHoverSlice(idx: number | null) {
-    if (mode.kind !== "ring" || mode.preview || !mode.pointerDriven) return;
-    if (lastSyncedSliceRef.current === idx) return;
-    lastSyncedSliceRef.current = idx;
-    void invoke("set_ring_hover_slice", { index: idx });
-  }
-
-  function handleOverlayPointer(e: React.PointerEvent<HTMLDivElement>) {
-    if (mode.kind !== "ring") return;
-
-    let currentAnchor = anchorRef.current;
-    if (mode.fullscreenAnchor) {
-      if (!currentAnchor) {
-        currentAnchor = clampAnchor(e.clientX, e.clientY);
-        anchorRef.current = currentAnchor;
-        setAnchor(currentAnchor);
-        setActiveIndex(null);
-        setPointerVec({ dx: 0, dy: 0 });
-        syncHoverSlice(null);
-        return;
-      }
-    } else {
-      currentAnchor = {
-        x: (window.innerWidth || VIEW_SIZE) / 2,
-        y: (window.innerHeight || VIEW_SIZE) / 2,
-      };
-    }
-
-    if (!mode.pointerDriven) return;
-    const dx = e.clientX - currentAnchor.x;
-    const dy = e.clientY - currentAnchor.y;
-    const idx = resolveRingSliceIndex(dx, dy, mode.deadzonePx, mode.items.length);
-    setActiveIndex(idx);
-    setPointerVec({ dx, dy });
-    syncHoverSlice(idx);
-  }
-
   if (mode.fullscreenAnchor) {
     return (
-      <div
-        onPointerEnter={handleOverlayPointer}
-        onPointerMove={handleOverlayPointer}
-        className="fixed inset-0 bg-transparent"
-      >
+      <div className="fixed inset-0 bg-transparent">
         {anchor && (
           <div
             style={{
@@ -554,11 +587,7 @@ export function ActionsRingOverlay() {
   }
 
   return (
-    <div
-      onPointerEnter={handleOverlayPointer}
-      onPointerMove={handleOverlayPointer}
-      className="flex h-full w-full items-center justify-center bg-transparent"
-    >
+    <div className="flex h-full w-full items-center justify-center bg-transparent">
       <ActionsRingSvg
         items={mode.items}
         activeIndex={activeIndex}
@@ -569,7 +598,10 @@ export function ActionsRingOverlay() {
         onPointerHover={(idx, dx, dy) => {
           setActiveIndex(idx);
           setPointerVec({ dx, dy });
-          syncHoverSlice(idx);
+          if (!mode.preview && mode.pointerDriven && lastSyncedSliceRef.current !== idx) {
+            lastSyncedSliceRef.current = idx;
+            void invoke("set_ring_hover_slice", { index: idx });
+          }
         }}
         onCenterClick={
           mode.preview

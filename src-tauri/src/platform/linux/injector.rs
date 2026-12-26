@@ -244,13 +244,16 @@ impl InputInjector for LinuxInputInjector {
             .as_mut()
             .expect("virtual injector device must exist after init");
 
-        // Zero net cursor displacement (+1 then -1) so Wayland immediately emits pointer coordinates.
+        // Emit +1 and -1 separated by one display frame (~16 ms) so libinput/Mutter does not
+        // coalesce them into zero delta; net cursor displacement stays 0 px while guaranteeing
+        // Wayland delivers a fresh `wl_pointer.motion` coordinate to the newly mapped overlay.
         vdev.emit(&[InputEvent::new(
             EventType::RELATIVE.0,
             RelativeAxisCode::REL_X.0,
             1,
         )])
         .map_err(map_uinput_error)?;
+        thread::sleep(Duration::from_millis(16));
         vdev.emit(&[InputEvent::new(
             EventType::RELATIVE.0,
             RelativeAxisCode::REL_X.0,

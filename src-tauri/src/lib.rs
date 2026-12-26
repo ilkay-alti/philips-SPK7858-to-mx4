@@ -8,8 +8,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Serialize;
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, RunEvent, State,
-    WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, State, WindowEvent,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -193,32 +192,13 @@ fn show_ring_window(
     };
 
     if fullscreen_overlay {
-        // NEVER use `set_fullscreen(true)` on Wayland/GNOME: Mutter places fullscreen windows
-        // over an opaque solid-black backdrop and hides the top bar. Sizing the floating
-        // undecorated transparent window strictly within the monitor work area keeps full
-        // alpha transparency while covering the workspace so the Ring anchors at the cursor.
-        let monitor = win
-            .current_monitor()
-            .ok()
-            .flatten()
-            .or_else(|| win.primary_monitor().ok().flatten())
-            .or_else(|| {
-                win.available_monitors()
-                    .ok()
-                    .and_then(|m| m.into_iter().next())
-            });
-        if let Some(mon) = monitor {
-            let full = *mon.size();
-            let wa = mon.work_area().size;
-            let target_w = wa.width.min(full.width).saturating_sub(2).max(360);
-            let target_h = if wa.height >= full.height {
-                full.height.saturating_sub(40).max(360)
-            } else {
-                wa.height.saturating_sub(2).max(360)
-            };
-            let _ = win.set_size(PhysicalSize::new(target_w, target_h));
-        }
+        // NEVER use `set_fullscreen(true)` on Wayland/GNOME (Mutter puts fullscreen windows
+        // over an opaque black backdrop). `maximize()` keeps full RGBA transparency, keeps the
+        // top bar visible, and automatically fills whichever monitor the cursor is currently on
+        // (including multi-monitor setups with differing resolutions).
+        let _ = win.maximize();
     } else {
+        let _ = win.unmaximize();
         let _ = win.set_size(LogicalSize::new(
             (RING_WINDOW_HALF_PX * 2) as f64,
             (RING_WINDOW_HALF_PX * 2) as f64,
@@ -326,7 +306,7 @@ impl EngineObserver for TauriEngineObserver {
                 if fullscreen_anchor {
                     let app_clone = self.app.clone();
                     std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(25));
+                        std::thread::sleep(std::time::Duration::from_millis(45));
                         if let Ok(guard) = app_clone.state::<AppState>().engine.lock() {
                             if let Some(rt) = guard.as_ref() {
                                 rt.nudge_pointer();
@@ -571,6 +551,12 @@ pub fn run() {
             let has_tray = tray_controller.is_some();
             if let Ok(mut slot) = app.state::<AppState>().tray.lock() {
                 *slot = tray_controller;
+            }
+
+            if !app.state::<AppState>().env_info.supports_global_cursor {
+                if let Some(ring_win) = app.get_webview_window(RING_WINDOW_LABEL) {
+                    let _ = ring_win.maximize();
+                }
             }
 
             if !start_background || !has_tray {
