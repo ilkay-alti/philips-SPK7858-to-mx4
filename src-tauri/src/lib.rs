@@ -1,0 +1,495 @@
+pub mod cli;
+pub mod core;
+pub mod platform;
+pub mod tray;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, State, WindowEvent};
+use tracing_subscriber::EnvFilter;
+
+use crate::core::audio::{HapticAudioPlayer, HapticCue};
+use crate::core::config::{
+    AppConfig, ConfigManager, ConfigWatcherHandle, HapticTheme, Language, RingItem,
+};
+use crate::core::engine::{EngineObserver, EngineRuntime, RingUiCommand};
+use crate::platform::RuntimeEnvInfo;
+use crate::tray::TrayController;
+
+const RING_WINDOW_LABEL: &str = "actions-ring";
+const RING_WINDOW_HALF_PX: i32 = 180;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfigStatusDto {
+    pub config_path: String,
+    pub os: String,
+    pub distro: Option<String>,
+    pub session_type: Option<String>,
+    pub desktop_env: Option<String>,
+    pub supports_global_cursor: bool,
+    pub active_profile: String,
+    pub paused: bool,
+    pub engine_running: bool,
+    pub engine_error: Option<String>,
+    pub tray_available: bool,
+    pub config: AppConfig,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RingEventPayload {
+    HoldProgress {
+        x: Option<i32>,
+        y: Option<i32>,
+        total_ms: u64,
+        elapsed_ms: u64,
+        language: Language,
+    },
+    Show {
+        x: Option<i32>,
+        y: Option<i32>,
+        deadzone_px: u32,
+        preview: bool,
+        language: Language,
+        items: Vec<RingItem>,
+    },
+    Highlight {
+        index: Option<usize>,
+        dx: f64,
+        dy: f64,
+    },
+    Osd {
+        icon: String,
+        title: String,
+        subtitle: Option<String>,
+    },
+    Hide,
+}
+
+pub struct AppState {
+    pub config_manager: Arc<ConfigManager>,
+    pub env_info: RuntimeEnvInfo,
+    pub active_profile: Arc<RwLock<String>>,
+    pub paused: Arc<AtomicBool>,
+    pub engine_error: Mutex<Option<String>>,
+    pub engine: Mutex<Option<EngineRuntime>>,
+    pub tray: Mutex<Option<TrayController>>,
+    pub preview_audio: HapticAudioPlayer,
+    _watcher: Mutex<Option<ConfigWatcherHandle>>,
+}
+
+impl AppState {
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    pub fn tray_available(&self) -> bool {
+        self.tray.lock().map(|g| g.is_some()).unwrap_or(false)
+    }
+
+    pub fn current_profile_name(&self) -> String {
+        self.active_profile
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "Default".to_string())
+    }
+
+    pub fn sync_tray(&self) {
+        let profile = self.current_profile_name();
+        let paused = self.is_paused();
+        let cfg = self.config_manager.current();
+        if let Ok(guard) = self.tray.lock() {
+            if let Some(controller) = guard.as_ref() {
+                controller.update_status(&profile, paused, cfg.haptics.enabled, cfg.language);
+            }
+        }
+    }
+
+    pub fn status_dto(&self) -> ConfigStatusDto {
+        let engine_running = self.engine.lock().map(|g| g.is_some()).unwrap_or(false);
+        let engine_error = self.engine_error.lock().ok().and_then(|g| g.clone());
+
+        ConfigStatusDto {
+            config_path: self.config_manager.path().display().to_string(),
+            os: self.env_info.os.clone(),
+            distro: self.env_info.distro.clone(),
+            session_type: self.env_info.session_type.clone(),
+            desktop_env: self.env_info.desktop_env.clone(),
+            supports_global_cursor: self.env_info.supports_global_cursor,
+            active_profile: self.current_profile_name(),
+            paused: self.is_paused(),
+            engine_running,
+            engine_error,
+            tray_available: self.tray_available(),
+            config: self.config_manager.current(),
+        }
+    }
+
+    pub fn notify_config_reloaded(&self, cfg: AppConfig) {
+        if let Ok(guard) = self.engine.lock() {
+            if let Some(rt) = guard.as_ref() {
+                rt.reload_config(cfg);
+            }
+        }
+    }
+
+    pub fn set_paused_state(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+        if let Ok(guard) = self.engine.lock() {
+            if let Some(rt) = guard.as_ref() {
+                rt.set_paused(paused);
+            }
+        }
+        self.sync_tray();
+    }
+
+    pub fn shutdown(&self) {
+        if let Ok(mut guard) = self.engine.lock() {
+            if let Some(mut rt) = guard.take() {
+                rt.stop();
+            }
+        }
+    }
+}
+
+fn show_ring_window(app: &AppHandle, x: Option<i32>, y: Option<i32>, interactive: bool) {
+    let Some(win) = app.get_webview_window(RING_WINDOW_LABEL) else {
+        tracing::warn!("pre-created actions-ring window not found");
+        return;
+    };
+
+    if let (Some(cx), Some(cy)) = (x, y) {
+        let _ = win.set_position(PhysicalPosition::new(
+            cx - RING_WINDOW_HALF_PX,
+            cy - RING_WINDOW_HALF_PX,
+        ));
+    } else {
+        let _ = win.center();
+    }
+
+    let _ = win.set_ignore_cursor_events(!interactive);
+    let _ = win.show();
+}
+
+fn hide_ring_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(RING_WINDOW_LABEL) {
+        let _ = win.hide();
+    }
+}
+
+struct TauriEngineObserver {
+    app: AppHandle,
+    active_profile: Arc<RwLock<String>>,
+    config_manager: Arc<ConfigManager>,
+}
+
+impl EngineObserver for TauriEngineObserver {
+    fn on_ring_command(&self, cmd: RingUiCommand) {
+        match cmd {
+            RingUiCommand::HoldProgress {
+                x,
+                y,
+                total_ms,
+                elapsed_ms,
+            } => {
+                let language = self.config_manager.current().language;
+                let payload = RingEventPayload::HoldProgress {
+                    x,
+                    y,
+                    total_ms,
+                    elapsed_ms,
+                    language,
+                };
+                let _ = self
+                    .app
+                    .emit_to(RING_WINDOW_LABEL, "ring://command", payload);
+                show_ring_window(&self.app, x, y, false);
+            }
+            RingUiCommand::Show { x, y, items } => {
+                let current_cfg = self.config_manager.current();
+                let payload = RingEventPayload::Show {
+                    x,
+                    y,
+                    deadzone_px: current_cfg.ring_deadzone_px,
+                    preview: false,
+                    language: current_cfg.language,
+                    items,
+                };
+                let _ = self
+                    .app
+                    .emit_to(RING_WINDOW_LABEL, "ring://command", payload);
+                show_ring_window(&self.app, x, y, false);
+            }
+            RingUiCommand::Highlight { index, dx, dy } => {
+                let payload = RingEventPayload::Highlight { index, dx, dy };
+                let _ = self
+                    .app
+                    .emit_to(RING_WINDOW_LABEL, "ring://command", payload);
+            }
+            RingUiCommand::Osd {
+                icon,
+                title,
+                subtitle,
+            } => {
+                let payload = RingEventPayload::Osd {
+                    icon,
+                    title,
+                    subtitle,
+                };
+                let _ = self
+                    .app
+                    .emit_to(RING_WINDOW_LABEL, "ring://command", payload);
+                show_ring_window(&self.app, None, None, false);
+            }
+            RingUiCommand::Hide => {
+                let _ =
+                    self.app
+                        .emit_to(RING_WINDOW_LABEL, "ring://command", RingEventPayload::Hide);
+                hide_ring_window(&self.app);
+            }
+        }
+    }
+
+    fn on_profile_changed(&self, profile_name: &str) {
+        if let Ok(mut slot) = self.active_profile.write() {
+            *slot = profile_name.to_string();
+        }
+        let state = self.app.state::<AppState>();
+        state.sync_tray();
+        if let Err(err) = self.app.emit("engine://profile-changed", profile_name) {
+            tracing::warn!(%err, "failed to emit engine://profile-changed");
+        }
+    }
+}
+
+#[tauri::command]
+fn get_config_status(state: State<'_, AppState>) -> ConfigStatusDto {
+    state.status_dto()
+}
+
+#[tauri::command]
+fn reload_config(state: State<'_, AppState>, app: AppHandle) -> Result<ConfigStatusDto, String> {
+    let updated = state
+        .config_manager
+        .reload()
+        .map_err(|err| err.to_string())?;
+    state.notify_config_reloaded(updated);
+    state.sync_tray();
+    let dto = state.status_dto();
+    let _ = app.emit("config://reloaded", dto.clone());
+    Ok(dto)
+}
+
+#[tauri::command]
+fn save_config(
+    config: AppConfig,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<ConfigStatusDto, String> {
+    state
+        .config_manager
+        .save(&config)
+        .map_err(|err| err.to_string())?;
+    state.notify_config_reloaded(config);
+    state.sync_tray();
+    let dto = state.status_dto();
+    let _ = app.emit("config://reloaded", dto.clone());
+    Ok(dto)
+}
+
+#[tauri::command]
+fn set_language(
+    language: Language,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<ConfigStatusDto, String> {
+    let mut cfg = state.config_manager.current();
+    cfg.language = language;
+    state
+        .config_manager
+        .save(&cfg)
+        .map_err(|err| err.to_string())?;
+    state.notify_config_reloaded(cfg);
+    state.sync_tray();
+    let dto = state.status_dto();
+    let _ = app.emit("config://reloaded", dto.clone());
+    Ok(dto)
+}
+
+#[tauri::command]
+fn set_paused(paused: bool, state: State<'_, AppState>, app: AppHandle) -> ConfigStatusDto {
+    state.set_paused_state(paused);
+    let dto = state.status_dto();
+    let _ = app.emit("engine://status-changed", dto.clone());
+    dto
+}
+
+#[tauri::command]
+fn test_haptic_sound(theme: HapticTheme, volume: f32, state: State<'_, AppState>) {
+    state
+        .preview_audio
+        .play_direct(HapticCue::RingOpen, theme, volume.clamp(0.0, 1.0));
+}
+
+#[tauri::command]
+fn preview_actions_ring(open: bool, state: State<'_, AppState>, app: AppHandle) {
+    if open {
+        let cfg = state.config_manager.current();
+        let payload = RingEventPayload::Show {
+            x: None,
+            y: None,
+            deadzone_px: cfg.ring_deadzone_px,
+            preview: true,
+            language: cfg.language,
+            items: cfg.actions_ring,
+        };
+        let _ = app.emit_to(RING_WINDOW_LABEL, "ring://command", payload);
+        show_ring_window(&app, None, None, true);
+    } else {
+        let _ = app.emit_to(RING_WINDOW_LABEL, "ring://command", RingEventPayload::Hide);
+        hide_ring_window(&app);
+    }
+}
+
+fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("warn,philips_spk7858_open_mouse=info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(true)
+        .try_init();
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    init_tracing();
+
+    let start_background = std::env::args().any(|a| a == "--background" || a == "--minimized");
+
+    let backend = platform::create_backend();
+    let env_info = backend.env_info.clone();
+    tracing::info!(
+        os = %env_info.os,
+        distro = ?env_info.distro,
+        session = ?env_info.session_type,
+        desktop = ?env_info.desktop_env,
+        "initialized platform environment"
+    );
+
+    let config_manager =
+        Arc::new(ConfigManager::load_default_location().expect("failed to initialize config.json"));
+    tracing::info!(path = %config_manager.path().display(), "loaded configuration");
+
+    let active_profile = Arc::new(RwLock::new("Default".to_string()));
+    let paused = Arc::new(AtomicBool::new(false));
+    let manager_for_setup = Arc::clone(&config_manager);
+    let profile_for_setup = Arc::clone(&active_profile);
+
+    let app = tauri::Builder::default()
+        .manage(AppState {
+            config_manager: Arc::clone(&config_manager),
+            env_info,
+            active_profile,
+            paused,
+            engine_error: Mutex::new(None),
+            engine: Mutex::new(None),
+            tray: Mutex::new(None),
+            preview_audio: HapticAudioPlayer::start(),
+            _watcher: Mutex::new(None),
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let state = window.state::<AppState>();
+                    if state.tray_available() {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
+        .setup(move |app| {
+            let initial_cfg = manager_for_setup.current();
+            let tray_controller =
+                tray::setup_tray(app, initial_cfg.language, initial_cfg.haptics.enabled)?;
+            let has_tray = tray_controller.is_some();
+            if let Ok(mut slot) = app.state::<AppState>().tray.lock() {
+                *slot = tray_controller;
+            }
+
+            if start_background && has_tray {
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let _ = main_win.hide();
+                }
+            }
+
+            let observer = Arc::new(TauriEngineObserver {
+                app: app.handle().clone(),
+                active_profile: Arc::clone(&profile_for_setup),
+                config_manager: Arc::clone(&manager_for_setup),
+            });
+
+            match EngineRuntime::start(
+                manager_for_setup.current(),
+                backend.interceptor,
+                backend.injector,
+                backend.watcher,
+                observer,
+            ) {
+                Ok(runtime) => {
+                    if let Ok(mut slot) = app.state::<AppState>().engine.lock() {
+                        *slot = Some(runtime);
+                    }
+                    tracing::info!("core input engine started");
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "core input engine did not start; UI remains available");
+                    if let Ok(mut err_slot) = app.state::<AppState>().engine_error.lock() {
+                        *err_slot = Some(err.to_string());
+                    }
+                }
+            }
+
+            let app_handle = app.handle().clone();
+            match manager_for_setup.start_watcher(move |updated_config| {
+                let state = app_handle.state::<AppState>();
+                state.notify_config_reloaded(updated_config);
+                state.sync_tray();
+                let payload = state.status_dto();
+                if let Err(err) = app_handle.emit("config://reloaded", payload) {
+                    tracing::warn!(%err, "failed to emit config://reloaded event");
+                }
+            }) {
+                Ok(handle) => {
+                    if let Ok(mut slot) = app.state::<AppState>()._watcher.lock() {
+                        *slot = Some(handle);
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "config hot-reload watcher could not be started");
+                }
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_config_status,
+            reload_config,
+            save_config,
+            set_language,
+            set_paused,
+            test_haptic_sound,
+            preview_actions_ring
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            let state = app_handle.state::<AppState>();
+            state.shutdown();
+        }
+    });
+}

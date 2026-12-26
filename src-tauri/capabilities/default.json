@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default runtime permissions for main and actions-ring windows",
+  "windows": ["main", "actions-ring"],
+  "permissions": ["core:default"]
+}

@@ -1,0 +1,131 @@
+# Philips SPK7858 Open Mouse
+
+Low-latency, cross-platform (**Linux & Windows**) open-source desktop utility bringing **Logitech MX Master 4 / Options+**-class remapping, 4-way gestures, app-specific profiles, and a radial **Actions Ring** to the **Philips SPK7858** (dual-wheel + side buttons) and standard multi-button mice.
+
+Built with **Rust + Tauri v2 + React + TypeScript + Tailwind CSS v4** — no Electron, no database, portable JSON configuration (`config.json`).
+
+---
+
+## Features
+
+- **Smart Button & Horizontal Wheel (`HWHEEL`) Remapping:** Map horizontal scroll (`left`/`right`) with `invert`, `threshold`, and `multiplier` support, plus side buttons to key combos (`Ctrl+Shift+Tab`), media controls (`VolumeUp`/`VolumeDown`), or system actions.
+- **App-Specific Profiles:** Automatically switches profiles based on the focused window (`chrome.exe`, `firefox`, `brave`, `code`, etc.) with inheritance from the `"*"` `Default` profile.
+- **Zero-Latency Actions Ring (4–8 Slices):** Pre-created transparent, frameless, always-on-top SVG radial menu with live directional highlight and deadzone cancel.
+- **4-Way Mouse Gestures (`tap` vs `hold_gesture`):** Hold a side button and drag `UP` / `DOWN` / `LEFT` / `RIGHT` past `gesture_threshold_px` (default `40px`) for workspace switching or window management; release below threshold to fire the normal `tap` action.
+- **System Tray:** Background operation, live active profile indicator, one-click Pause/Resume, live **TR / EN** language switching, `config.json` hot-reload, and clean exit (`ungrab` / `UnhookWindowsHookEx`).
+- **Bilingual UI (Türkçe / English):** Instant `TR | EN` switcher in the Settings header, System tab, and System Tray (persisted as `"language": "tr" | "en"` in `config.json`).
+
+---
+
+## Architecture
+
+Platform-specific code is strictly isolated behind `#[cfg(target_os = "linux")]` and `#[cfg(target_os = "windows")]`:
+
+```text
+src-tauri/src/
+├── core/
+│   ├── actions.rs       # OS-agnostic Action enum & string parser ("Ctrl+Tab", "VolumeUp", ...)
+│   ├── config.rs        # config.json schema, validation, atomic save, debounced hot-reload
+│   ├── gesture.rs       # Relative (dx, dy) 4-way gesture & clockwise ring slice math
+│   ├── profile.rs       # Focused window matcher with Default fallback inheritance
+│   └── engine.rs        # Zero-I/O state machine & crossbeam-channel worker runtime
+├── platform/
+│   ├── mod.rs           # InputInterceptor, InputInjector, WindowWatcher traits
+│   ├── linux/           # evdev grab() + uinput passthrough/injector, GNOME/X11/Hyprland/Sway watcher
+│   └── windows/         # Non-blocking WH_MOUSE_LL hook, SendInput, SetWinEventHook
+├── tray.rs              # Dynamic Tauri v2 System Tray controller
+├── cli.rs               # Hardware diagnostics & live monitor CLI modes
+└── lib.rs / main.rs     # Tauri v2 lifecycle, pre-created overlay control, IPC
+```
+
+---
+
+## Linux Setup (Arch Linux & GNOME Wayland)
+
+### 1. Kernel `evdev` / `uinput` Permissions & Packages
+
+Run the included setup script once to grant non-root access to `/dev/input/event*` and `/dev/uinput` (via `input` group + udev rule) and install Arch Linux Tauri/Tray dependencies:
+
+```bash
+sudo ./scripts/setup-linux-udev.sh
+```
+
+**Log out and back in** (or use `newgrp input` in a shell) for the `input` group membership to take effect.
+
+On Debian/Ubuntu-based distros, install Tauri v2 prerequisites:
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+```
+
+### 2. GNOME Wayland Notes
+
+- **System Tray Icon:** Install/enable the **AppIndicator and KStatusNotifierItem Support** GNOME Shell extension (`gnome-shell-extension-appindicator` on Arch/AUR) so the tray icon appears in the top bar. If unavailable, the app still runs cleanly without crashing.
+- **App-Specific Profiles on GNOME Wayland:** GNOME Wayland restricts arbitrary active-window queries by default. Install either the **Focused Window D-Bus** or **Window Calls** GNOME Shell extension to enable automatic per-app profile switching; without them, the engine runs on the `Default` profile with zero polling overhead. (X11 via `xprop`, Hyprland via `hyprctl`, and Sway via `swaymsg` work out of the box.)
+- **Actions Ring Position on Wayland:** Because Wayland hides global cursor coordinates from clients, the Actions Ring centers cleanly on screen and tracks relative `evdev` `(dx, dy)` movement directly.
+
+---
+
+## Windows 10/11 Setup & UIPI
+
+### Prerequisites
+
+- Rust stable toolchain (`rustup`), Node.js 20+, and Microsoft Edge WebView2 Runtime (pre-installed on Windows 11).
+
+### UIPI (User Interface Privilege Isolation) Notice
+
+Windows **UIPI** blocks non-elevated `WH_MOUSE_LL` hooks and `SendInput` calls from interacting with elevated (Administrator) windows such as Task Manager, Device Manager, or Admin PowerShell/CMD.
+
+- For normal desktop apps, browsers, and editors, standard user privileges are sufficient.
+- If you need remapping, gestures, or Actions Ring to work while an **Administrator** window has focus, run `philips-spk7858-open-mouse.exe` **as Administrator** (or configure a Windows Task Scheduler logon task with _Run with highest privileges_ and `--background`).
+
+---
+
+## Configuration (`config.json`)
+
+Resolution order:
+
+1. `OPEN_MOUSE_CONFIG` environment variable (if set).
+2. Portable mode: `./config.json` next to the executable (if present).
+3. OS config directory (auto-generated with Philips SPK7858 defaults on first launch):
+   - **Linux:** `~/.config/philips-spk7858-open-mouse/config.json`
+   - **Windows:** `%APPDATA%\openmouse\philips-spk7858-open-mouse\config\config.json`
+
+Edits to `config.json` hot-reload automatically (250 ms debounce); invalid edits are logged and rejected without disturbing the active configuration.
+
+---
+
+## Running, Diagnostics & Packaging
+
+### Development & Live Hardware Verification
+
+```bash
+npm install
+
+# Launch full Tauri desktop app (Settings UI + System Tray + Engine + Actions Ring)
+npm run tauri dev
+
+# Start silently in System Tray (when tray is available)
+cd src-tauri && cargo run -- --background
+
+# Linux evdev diagnostics & live terminal tests
+cd src-tauri
+cargo run -- --list-devices
+cargo run -- --monitor --swallow-test
+cargo run -- --run-engine
+cargo run -- --test-inject VolumeUp
+```
+
+### Verification & Release Packaging
+
+```bash
+# Typecheck, frontend tests & bundle, Rust unit/integration tests & strict lints
+npm test && npm run build
+cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings
+
+# Cross-check Windows Win32 adapter from Linux (requires `mingw-w64-binutils` for `tauri-winres`)
+cd src-tauri && cargo check --target x86_64-pc-windows-gnu
+
+# Build native installers (.AppImage / .deb / .rpm on Linux; .msi / NSIS .exe on Windows)
+npm run tauri build
+```

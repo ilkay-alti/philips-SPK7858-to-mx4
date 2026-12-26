@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: transparent;
+}
+
+@keyframes ringHoldFill {
+  from {
+    stroke-dashoffset: var(--hold-start-offset, 260);
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes osdFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.hold-progress-arc {
+  animation-name: ringHoldFill;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+.osd-pill-enter {
+  animation: osdFadeIn 110ms ease-out forwards;
+}

@@ -1,0 +1,47 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Philips SPK7858 Open Mouse",
+  "version": "0.1.0",
+  "identifier": "dev.openmouse.philips-spk7858",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Philips SPK7858 Open Mouse",
+        "width": 820,
+        "height": 600,
+        "resizable": true,
+        "visible": true
+      },
+      {
+        "label": "actions-ring",
+        "title": "Actions Ring",
+        "url": "index.html#ring",
+        "width": 360,
+        "height": 360,
+        "visible": false,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "shadow": false,
+        "focus": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"]
+  }
+}
