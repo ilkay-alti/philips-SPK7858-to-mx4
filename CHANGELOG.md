@@ -2,6 +2,24 @@
 
 All notable changes to **Philips SPK7858 Open Mouse** are documented in this file.
 
+## [1.2.0] - 2026-12-26
+
+### Added
+
+- **Zero-Offset Real-Time Cursor Detection & Multi-Monitor Actions Ring Placement:**
+  - Added zero-dependency `libX11.so.6` cursor prober (`platform/linux/x11_cursor.rs`) using a 100% transparent 32-bit RGBA `override-redirect` XWayland probe so the Actions Ring opens immediately at the exact live cursor pixel across 1–4+ monitors on GNOME/Arch/Ubuntu/Fedora/KDE/Hyprland/Sway Wayland and X11 with zero extension or re-login required.
+  - Auto-configured `GDK_BACKEND=x11` when `DISPLAY` is available for exact per-monitor `work_area()` clamping and window placement, plus `tao` mixed-HiDPI `LogicalPosition` handling on Linux and native Win32 `PhysicalPosition` on Windows.
+  - Added pure-Rust multi-monitor HiDPI placement engine (`core/placement.rs`) supporting negative coordinates, mixed scaling (`100%/125%/150%/200%`), and monitor-seam clamping, plus embedded companion GNOME Shell 45–52 extension (`openmouse-integration@openmouse.dev`) for GNOME Wayland per-app profile switching and pure-Wayland fallback.
+- **Single-Click Middle Wheel Actions Ring & Native Mouse DPI:**
+  - Switched default Middle button binding to single-click toggle (`tap: TriggerActionsRing`) while preserving OS native mouse DPI/acceleration (`PassThrough` during hover, left/middle click confirms, right click or center deadzone cancels).
+  - Mirrored physical mouse `input_id` and device properties onto the Linux `uinput` virtual device so `libinput` applies the exact physical mouse DPI/acceleration curve.
+
+### Fixed
+
+- Fixed `tao-0.38.0` GTK3/Wayland panic by calling `win.show()` before `win.set_ignore_cursor_events()`.
+- Removed SmartShift `"Free-Spin"` OSD popup and defaulted `visual_osd` to `false`.
+- Upgraded GitHub Actions workflows to `@v7` (Node 24) and added NVM `PATH` support in Husky hooks.
+
 ## [1.1.0] - 2026-12-26
 
 ### Added
