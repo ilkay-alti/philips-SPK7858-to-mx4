@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, RunEvent, State, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, RunEvent, State,
+    WindowEvent,
+};
 use tracing_subscriber::EnvFilter;
 
 use crate::core::audio::{HapticAudioPlayer, HapticCue};
@@ -190,9 +193,36 @@ fn show_ring_window(
     };
 
     if fullscreen_overlay {
-        let _ = win.set_fullscreen(true);
+        // NEVER use `set_fullscreen(true)` on Wayland/GNOME: Mutter places fullscreen windows
+        // over an opaque solid-black backdrop and hides the top bar. Sizing the floating
+        // undecorated transparent window strictly within the monitor work area keeps full
+        // alpha transparency while covering the workspace so the Ring anchors at the cursor.
+        let monitor = win
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| win.primary_monitor().ok().flatten())
+            .or_else(|| {
+                win.available_monitors()
+                    .ok()
+                    .and_then(|m| m.into_iter().next())
+            });
+        if let Some(mon) = monitor {
+            let full = *mon.size();
+            let wa = mon.work_area().size;
+            let target_w = wa.width.min(full.width).saturating_sub(2).max(360);
+            let target_h = if wa.height >= full.height {
+                full.height.saturating_sub(40).max(360)
+            } else {
+                wa.height.saturating_sub(2).max(360)
+            };
+            let _ = win.set_size(PhysicalSize::new(target_w, target_h));
+        }
     } else {
-        let _ = win.set_fullscreen(false);
+        let _ = win.set_size(LogicalSize::new(
+            (RING_WINDOW_HALF_PX * 2) as f64,
+            (RING_WINDOW_HALF_PX * 2) as f64,
+        ));
         let resolved = x.zip(y).or_else(|| {
             app.cursor_position()
                 .ok()
