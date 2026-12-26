@@ -1,0 +1,15 @@
+post_install() {
+  cat <<'EOF'
+==> Philips SPK7858 Open Mouse post-install notes:
+  1. Add your user to the 'input' group so evdev/uinput works without root:
+       sudo usermod -aG input "$USER"
+     Then log out and back in.
+  2. On GNOME Wayland, enable the 'AppIndicator and KStatusNotifierItem Support'
+     extension for the System Tray icon, and optionally 'Focused Window D-Bus'
+     or 'Window Calls' for automatic per-app profile switching.
+EOF
+}
+
+post_upgrade() {
+  post_install
+}

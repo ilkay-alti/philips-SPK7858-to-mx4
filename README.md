@@ -1,19 +1,33 @@
 # Philips SPK7858 Open Mouse
 
-Low-latency, cross-platform (**Linux & Windows**) open-source desktop utility bringing **Logitech MX Master 4 / Options+**-class remapping, 4-way gestures, app-specific profiles, and a radial **Actions Ring** to the **Philips SPK7858** (dual-wheel + side buttons) and standard multi-button mice.
+Low-latency, cross-platform (**Linux & Windows**) open-source desktop utility bringing **Logitech MX Master 4 / Options+**-class remapping, 4-way gestures, app-specific profiles, **Software SmartShift**, **Shift Layer**, psychoacoustic audio haptics, and a radial **Actions Ring** to the **Philips SPK7858** (dual-wheel + side buttons) and standard multi-button mice.
 
-Built with **Rust + Tauri v2 + React + TypeScript + Tailwind CSS v4** — no Electron, no database, portable JSON configuration (`config.json`).
+Built with **Rust + Tauri v2 + React + TypeScript + Tailwind CSS v4** — no Electron, no database, portable JSON configuration (`config.json`), `< 30 MB` RAM, and `0%` idle CPU.
+
+---
+
+## Download & Install
+
+Pre-built installers for **Windows** (`.exe` / `.msi`) and **Linux** (`.AppImage`, `.deb`, `.rpm`) are published on the [GitHub Releases](https://github.com/ilkay-alti/philips-SPK7858-to-mx4/releases) page.
+
+- **Arch Linux:** Build and install natively using [`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD):
+
+```bash
+cd packaging/arch && makepkg -si
+```
 
 ---
 
 ## Features
 
-- **Smart Button & Horizontal Wheel (`HWHEEL`) Remapping:** Map horizontal scroll (`left`/`right`) with `invert`, `threshold`, and `multiplier` support, plus side buttons to key combos (`Ctrl+Shift+Tab`), media controls (`VolumeUp`/`VolumeDown`), or system actions.
+- **Smart Button & Horizontal Wheel (`HWHEEL`) Remapping:** Map horizontal scroll (`left`/`right`) with `invert`, `threshold`, and `multiplier` support, plus side/middle buttons to key combos (`Ctrl+Shift+Tab`), media controls (`VolumeUp`/`VolumeDown`), mouse clicks, or system actions.
 - **App-Specific Profiles:** Automatically switches profiles based on the focused window (`chrome.exe`, `firefox`, `brave`, `code`, etc.) with inheritance from the `"*"` `Default` profile.
-- **Zero-Latency Actions Ring (4–8 Slices):** Pre-created transparent, frameless, always-on-top SVG radial menu with live directional highlight and deadzone cancel.
-- **4-Way Mouse Gestures (`tap` vs `hold_gesture`):** Hold a side button and drag `UP` / `DOWN` / `LEFT` / `RIGHT` past `gesture_threshold_px` (default `40px`) for workspace switching or window management; release below threshold to fire the normal `tap` action.
-- **System Tray:** Background operation, live active profile indicator, one-click Pause/Resume, live **TR / EN** language switching, `config.json` hot-reload, and clean exit (`ungrab` / `UnhookWindowsHookEx`).
-- **Bilingual UI (Türkçe / English):** Instant `TR | EN` switcher in the Settings header, System tab, and System Tray (persisted as `"language": "tr" | "en"` in `config.json`).
+- **Zero-Latency Actions Ring (4–8 Slices) + Hold Progress Ring:** Pre-created transparent, frameless, always-on-top SVG radial menu with live directional highlight and deadzone cancel. Default 2-second middle-wheel hold fills a smooth progress ring and morphs into the Actions Ring while preserving normal middle click on tap.
+- **4-Way Mouse Gestures (`tap` vs `hold_gesture`) + OSD Pill:** Hold a side button and drag `UP` / `DOWN` / `LEFT` / `RIGHT` past `gesture_threshold_px` (default `40px`) for workspace switching or window management; a 450 ms click-through OSD pill confirms the triggered action.
+- **Psychoacoustic PCM Audio Haptics:** Real-time Rust audio synthesizer (`cpal`) with 3 sound themes (`taptic`, `mechanical`, `digital`) and automatic 2.5 s idle stream drop for `0%` idle CPU.
+- **Software SmartShift:** Vertical scroll velocity acceleration (`2x–4x`) with decaying virtual inertia on fast flicks and instant braking on reverse scroll or button click.
+- **Shift Layer (Hyper-Shift):** Hold `side_forward` to turn scroll into Zoom (`Ctrl+Equal` / `Ctrl+Minus`), horizontal scroll into track controls (`MediaPrev` / `MediaNext`), and middle click into Zoom Reset (`Ctrl+0`).
+- **System Tray & Bilingual UI (Türkçe / English):** Background operation, live active profile indicator, one-click Pause/Resume, Haptics toggle, live **TR | EN** language switching, `config.json` hot-reload, and clean exit (`ungrab` / `UnhookWindowsHookEx`).
 
 ---
 
@@ -52,10 +66,10 @@ sudo ./scripts/setup-linux-udev.sh
 
 **Log out and back in** (or use `newgrp input` in a shell) for the `input` group membership to take effect.
 
-On Debian/Ubuntu-based distros, install Tauri v2 prerequisites:
+On Debian/Ubuntu-based distros, install Tauri v2 & ALSA prerequisites:
 
 ```bash
-sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev pkg-config
 ```
 
 ### 2. GNOME Wayland Notes

@@ -1,7 +1,10 @@
 [package]
 name = "philips-spk7858-open-mouse"
-version = "0.1.0"
+version = "1.0.0"
 description = "Cross-platform low-latency remapper, gesture engine, and Actions Ring for Philips SPK7858 and multi-button mice"
+authors = ["ilkay Altınışık"]
+repository = "https://github.com/ilkay-alti/philips-SPK7858-to-mx4"
+readme = "../README.md"
 edition = "2021"
 license = "MIT"
 
