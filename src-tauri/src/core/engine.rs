@@ -155,6 +155,8 @@ enum InteractionState {
     },
     RingActive {
         button: MouseButton,
+        toggle_mode: bool,
+        ignore_initial_release: bool,
         tracker: GestureTracker,
         active_slice: Option<usize>,
         last_emitted_vec: (f64, f64),
@@ -444,7 +446,9 @@ impl CoreEngine {
                     match binding.hold {
                         Some(Action::TriggerActionsRing) => {
                             let anchor = self.last_cursor.or(origin_cursor);
-                            cmds.extend(self.enter_ring_active(button, anchor, tracker));
+                            cmds.extend(
+                                self.enter_ring_active(button, anchor, tracker, false, false),
+                            );
                         }
                         Some(action) if action != Action::None => {
                             self.state = InteractionState::HoldFired { button };
@@ -534,6 +538,8 @@ impl CoreEngine {
         button: MouseButton,
         origin_cursor: Option<CursorPos>,
         tracker: GestureTracker,
+        toggle_mode: bool,
+        ignore_initial_release: bool,
     ) -> Vec<WorkerCommand> {
         self.osd_hide_at = None;
         let items = self.config.actions_ring.clone();
@@ -552,6 +558,8 @@ impl CoreEngine {
 
         self.state = InteractionState::RingActive {
             button,
+            toggle_mode,
+            ignore_initial_release,
             tracker,
             active_slice,
             last_emitted_vec: (dx, dy),
@@ -622,6 +630,44 @@ impl CoreEngine {
             return self.handle_button_release(button, now);
         }
 
+        // Click-to-open (toggle) Actions Ring interaction:
+        // Left-click or re-clicking the trigger button confirms the highlighted slice
+        // (or cancels in deadzone); Right-click always cancels cleanly.
+        if let InteractionState::RingActive {
+            button: ring_btn,
+            toggle_mode: true,
+            ..
+        } = &self.state
+        {
+            let is_confirm = button == MouseButton::Left || button == *ring_btn;
+            let is_cancel = button == MouseButton::Right;
+            if is_confirm || is_cancel {
+                let prev =
+                    std::mem::replace(&mut self.state, InteractionState::HoldFired { button });
+                let mut cmds = vec![WorkerCommand::Ring(RingUiCommand::Hide)];
+                if is_confirm {
+                    if let InteractionState::RingActive {
+                        active_slice: Some(idx),
+                        items,
+                        ..
+                    } = prev
+                    {
+                        if let Some(item) = items.get(idx) {
+                            if item.action != Action::None {
+                                cmds.push(WorkerCommand::Execute(item.action.clone()));
+                                self.push_ring_or_gesture_haptic(
+                                    &mut cmds,
+                                    HapticCue::GestureConfirm,
+                                );
+                            }
+                        }
+                    }
+                }
+                return (InterceptDecision::Swallow, cmds);
+            }
+            return (InterceptDecision::PassThrough, Vec::new());
+        }
+
         // If another interaction is already running, pass unrelated buttons through.
         if !matches!(self.state, InteractionState::Idle) {
             return (InterceptDecision::PassThrough, Vec::new());
@@ -654,6 +700,16 @@ impl CoreEngine {
 
         // Pure tap-only binding: execute immediately with zero hold latency.
         if !has_hold && !has_gesture {
+            if matches!(tap_action, Some(Action::TriggerActionsRing)) {
+                let cmds = self.enter_ring_active(
+                    button,
+                    self.last_cursor,
+                    GestureTracker::default(),
+                    true,
+                    true,
+                );
+                return (InterceptDecision::Swallow, cmds);
+            }
             self.state = InteractionState::HoldFired { button };
             return (
                 InterceptDecision::Swallow,
@@ -666,7 +722,13 @@ impl CoreEngine {
             && tap_action.is_none()
             && binding.hold_timeout_ms.is_none()
         {
-            let cmds = self.enter_ring_active(button, self.last_cursor, GestureTracker::default());
+            let cmds = self.enter_ring_active(
+                button,
+                self.last_cursor,
+                GestureTracker::default(),
+                false,
+                false,
+            );
             return (InterceptDecision::Swallow, cmds);
         }
 
@@ -692,6 +754,22 @@ impl CoreEngine {
         button: MouseButton,
         now: Instant,
     ) -> (InterceptDecision, Vec<WorkerCommand>) {
+        // In click-to-open (toggle) Actions Ring mode, swallow the initial release of the
+        // trigger button and keep the Ring open until the user clicks a slice or cancels.
+        if let InteractionState::RingActive {
+            button: ring_btn,
+            toggle_mode: true,
+            ignore_initial_release,
+            ..
+        } = &mut self.state
+        {
+            if *ring_btn == button && *ignore_initial_release {
+                *ignore_initial_release = false;
+                return (InterceptDecision::Swallow, Vec::new());
+            }
+            return (InterceptDecision::PassThrough, Vec::new());
+        }
+
         let matches_active = match &self.state {
             InteractionState::PendingHold { button: b, .. }
             | InteractionState::GestureActive { button: b, .. }
@@ -732,7 +810,17 @@ impl CoreEngine {
                     }
                 }
                 if let Some(tap) = binding.tap.filter(|a| *a != Action::None) {
-                    cmds.push(WorkerCommand::Execute(tap));
+                    if tap == Action::TriggerActionsRing {
+                        cmds.extend(self.enter_ring_active(
+                            button,
+                            self.last_cursor,
+                            GestureTracker::default(),
+                            true,
+                            false,
+                        ));
+                    } else {
+                        cmds.push(WorkerCommand::Execute(tap));
+                    }
                 }
                 (InterceptDecision::Swallow, cmds)
             }
@@ -778,6 +866,16 @@ impl CoreEngine {
             } => {
                 if !used_chord {
                     if let Some(tap) = binding.tap.filter(|a| *a != Action::None) {
+                        if tap == Action::TriggerActionsRing {
+                            let cmds = self.enter_ring_active(
+                                button,
+                                self.last_cursor,
+                                GestureTracker::default(),
+                                true,
+                                false,
+                            );
+                            return (InterceptDecision::Swallow, cmds);
+                        }
                         return (
                             InterceptDecision::Swallow,
                             vec![WorkerCommand::Execute(tap)],
@@ -1592,9 +1690,166 @@ mod tests {
         assert!(cmds.is_empty());
     }
 
+    fn config_with_middle_hold(timeout_ms: u64) -> AppConfig {
+        let mut cfg = config_with_quiet_haptics();
+        cfg.profiles[0].buttons.insert(
+            MouseButton::Middle,
+            ButtonBinding {
+                tap: Some(Action::MouseClick(MouseClickAction::MiddleClick)),
+                hold: Some(Action::TriggerActionsRing),
+                hold_gesture: None,
+                shift_layer: None,
+                hold_timeout_ms: Some(timeout_ms),
+            },
+        );
+        cfg
+    }
+
+    #[test]
+    fn single_click_middle_opens_toggle_ring_and_selects_or_cancels() {
+        let mut engine = CoreEngine::new(config_with_quiet_haptics());
+        let t0 = Instant::now();
+
+        // 1. Single click (press + release) Middle opens Ring immediately and keeps it open.
+        let (d_down, c_down) = engine.handle_input(
+            RawInputEvent::Button {
+                button: MouseButton::Middle,
+                pressed: true,
+            },
+            t0,
+        );
+        assert_eq!(d_down, InterceptDecision::Swallow);
+        assert!(matches!(
+            c_down.as_slice(),
+            [WorkerCommand::Ring(RingUiCommand::Show { items, .. })] if items.len() == 4
+        ));
+
+        let (d_up, c_up) = engine.handle_input(
+            RawInputEvent::Button {
+                button: MouseButton::Middle,
+                pressed: false,
+            },
+            t0 + Duration::from_millis(60),
+        );
+        assert_eq!(d_up, InterceptDecision::Swallow);
+        assert!(c_up.is_empty());
+
+        // Move right -> highlights slice 1 (Paste / Ctrl+V).
+        let (d_mv, c_mv) = engine.handle_input(
+            RawInputEvent::Move {
+                dx: 60,
+                dy: 0,
+                cursor: None,
+            },
+            t0 + Duration::from_millis(100),
+        );
+        assert_eq!(d_mv, InterceptDecision::Swallow);
+        assert!(matches!(
+            c_mv.as_slice(),
+            [WorkerCommand::Ring(RingUiCommand::Highlight {
+                index: Some(1),
+                ..
+            })]
+        ));
+
+        // Left click confirms slice, hides Ring, executes Ctrl+V, and swallows Left release.
+        let (d_confirm, c_confirm) = engine.handle_input(
+            RawInputEvent::Button {
+                button: MouseButton::Left,
+                pressed: true,
+            },
+            t0 + Duration::from_millis(140),
+        );
+        assert_eq!(d_confirm, InterceptDecision::Swallow);
+        assert_eq!(
+            c_confirm,
+            vec![
+                WorkerCommand::Ring(RingUiCommand::Hide),
+                WorkerCommand::Execute(Action::KeyCombo(KeyCombo {
+                    modifiers: vec![Modifier::Ctrl],
+                    key: KeyCode::Char('V'),
+                })),
+            ]
+        );
+        let (d_confirm_up, c_confirm_up) = engine.handle_input(
+            RawInputEvent::Button {
+                button: MouseButton::Left,
+                pressed: false,
+            },
+            t0 + Duration::from_millis(180),
+        );
+        assert_eq!(d_confirm_up, InterceptDecision::Swallow);
+        assert!(c_confirm_up.is_empty());
+
+        // 2. Open again -> Right-click cancels cleanly without executing a slice.
+        engine.handle_input(
+            RawInputEvent::Button {
+                button: MouseButton::Middle,
+                pressed: true,
+            },
+            t0 + Duration::from_millis(250),
+        );
+        engine.handle_input(
+            RawInputEvent::Button {
+                button: MouseButton::Middle,
+                pressed: false,
+            },
+            t0 + Duration::from_millis(280),
+        );
+        engine.handle_input(
+            RawInputEvent::Move {
+                dx: 60,
+                dy: 0,
+                cursor: None,
+            },
+            t0 + Duration::from_millis(310),
+        );
+        let (d_cancel, c_cancel) = engine.handle_input(
+            RawInputEvent::Button {
+                button: MouseButton::Right,
+                pressed: true,
+            },
+            t0 + Duration::from_millis(340),
+        );
+        assert_eq!(d_cancel, InterceptDecision::Swallow);
+        assert_eq!(c_cancel, vec![WorkerCommand::Ring(RingUiCommand::Hide)]);
+        let (d_cancel_up, _) = engine.handle_input(
+            RawInputEvent::Button {
+                button: MouseButton::Right,
+                pressed: false,
+            },
+            t0 + Duration::from_millis(370),
+        );
+        assert_eq!(d_cancel_up, InterceptDecision::Swallow);
+
+        // 3. Open again -> click in center deadzone cancels cleanly.
+        engine.handle_input(
+            RawInputEvent::Button {
+                button: MouseButton::Middle,
+                pressed: true,
+            },
+            t0 + Duration::from_millis(450),
+        );
+        engine.handle_input(
+            RawInputEvent::Button {
+                button: MouseButton::Middle,
+                pressed: false,
+            },
+            t0 + Duration::from_millis(480),
+        );
+        let (_, c_deadzone) = engine.handle_input(
+            RawInputEvent::Button {
+                button: MouseButton::Middle,
+                pressed: true,
+            },
+            t0 + Duration::from_millis(520),
+        );
+        assert_eq!(c_deadzone, vec![WorkerCommand::Ring(RingUiCommand::Hide)]);
+    }
+
     #[test]
     fn middle_button_shows_progress_after_grace_and_opens_ring_at_2s() {
-        let mut engine = CoreEngine::new(config_with_quiet_haptics());
+        let mut engine = CoreEngine::new(config_with_middle_hold(2000));
         let t0 = Instant::now();
 
         // Quick tap (< 180ms) -> MiddleClick with zero overlay flash.
@@ -1847,12 +2102,7 @@ mod tests {
             fn on_profile_changed(&self, _name: &str) {}
         }
 
-        let mut cfg = config_with_quiet_haptics();
-        cfg.profiles[0]
-            .buttons
-            .get_mut(&MouseButton::Middle)
-            .unwrap()
-            .hold_timeout_ms = Some(60);
+        let cfg = config_with_middle_hold(60);
 
         let cb_slot = Arc::new(Mutex::new(None));
         let ring_shown = Arc::new(AtomicBool::new(false));
@@ -1981,7 +2231,7 @@ mod tests {
 
     #[test]
     fn middle_release_during_hold_progress_hides_overlay_and_fires_tap() {
-        let mut engine = CoreEngine::new(config_with_quiet_haptics());
+        let mut engine = CoreEngine::new(config_with_middle_hold(2000));
         let t0 = Instant::now();
 
         engine.handle_input(

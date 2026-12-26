@@ -800,7 +800,7 @@ export function SettingsDashboard() {
                     <label className="text-[11px] text-zinc-400">{t.tapAction}</label>
                     <input
                       type="text"
-                      placeholder="MiddleClick"
+                      placeholder="TriggerActionsRing"
                       value={activeDraftProfile.buttons?.middle?.tap ?? ""}
                       onChange={(e) =>
                         updateButtonField(selectedProfileIdx, "middle", "tap", e.target.value)
@@ -812,7 +812,7 @@ export function SettingsDashboard() {
                     <label className="text-[11px] text-zinc-400">{t.holdAction}</label>
                     <input
                       type="text"
-                      placeholder="TriggerActionsRing"
+                      placeholder=""
                       value={activeDraftProfile.buttons?.middle?.hold ?? ""}
                       onChange={(e) =>
                         updateButtonField(selectedProfileIdx, "middle", "hold", e.target.value)

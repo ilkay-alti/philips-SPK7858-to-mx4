@@ -10,9 +10,7 @@ use notify_debouncer_mini::{new_debouncer, DebounceEventResult, DebouncedEventBa
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::core::actions::{
-    Action, KeyCode, KeyCombo, MediaAction, Modifier, MouseClickAction, SystemAction,
-};
+use crate::core::actions::{Action, KeyCode, KeyCombo, MediaAction, Modifier, SystemAction};
 use crate::platform::MouseButton;
 
 pub const CONFIG_FILE_NAME: &str = "config.json";
@@ -266,11 +264,11 @@ impl AppConfig {
         default_buttons.insert(
             MouseButton::Middle,
             ButtonBinding {
-                tap: Some(Action::MouseClick(MouseClickAction::MiddleClick)),
-                hold: Some(Action::TriggerActionsRing),
+                tap: Some(Action::TriggerActionsRing),
+                hold: None,
                 hold_gesture: None,
                 shift_layer: None,
-                hold_timeout_ms: Some(2000),
+                hold_timeout_ms: None,
             },
         );
         default_buttons.insert(

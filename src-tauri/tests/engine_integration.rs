@@ -112,12 +112,14 @@ fn full_pipeline_gestures_profiles_shift_layer_ring_smartshift_and_pause() {
     let mut cfg = AppConfig::default_spk7858();
     cfg.haptics.enabled = false;
     cfg.haptics.visual_osd = false;
-    // Shorten middle hold for fast deterministic test while keeping HoldProgress grace (>350ms).
-    cfg.profiles[0]
+    // Configure middle hold explicitly for the HoldProgress + hold-ring path (default is single-click toggle).
+    let mid = cfg.profiles[0]
         .buttons
         .get_mut(&MouseButton::Middle)
-        .unwrap()
-        .hold_timeout_ms = Some(360);
+        .unwrap();
+    mid.tap = Some(Action::MouseClick(MouseClickAction::MiddleClick));
+    mid.hold = Some(Action::TriggerActionsRing);
+    mid.hold_timeout_ms = Some(360);
 
     let cb_slot = Arc::new(Mutex::new(None));
     let win_slot = Arc::new(Mutex::new(None));

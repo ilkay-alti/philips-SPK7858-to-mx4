@@ -190,8 +190,11 @@ fn show_ring_window(app: &AppHandle, x: Option<i32>, y: Option<i32>, interactive
         let _ = win.center();
     }
 
-    let _ = win.set_ignore_cursor_events(!interactive);
+    // Call `show()` BEFORE `set_ignore_cursor_events()`: on Linux GTK3/Wayland,
+    // tao unwraps `gtk::Window::window()` inside `CursorIgnoreEvents(true)`,
+    // which panics if the pre-created hidden window has not been realized yet.
     let _ = win.show();
+    let _ = win.set_ignore_cursor_events(!interactive);
 }
 
 fn hide_ring_window(app: &AppHandle) {

@@ -127,7 +127,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     middleButtonTitle: "Middle Scroll Click (middle)",
     holdTimeoutOverrideLabel: "Hold Timeout (ms, optional)",
     middleButtonHint:
-      "Short click fires MiddleClick; holding for the timeout (2000ms) fills the progress ring and opens Actions Ring.",
+      "Single click opens Actions Ring; move to a slice and left-click to run (right-click or center click cancels). You can also switch to hold mode.",
     tapAction: "Tap Action",
     tapActionOptional: "Tap Action (optional)",
     holdAction: "Hold Action",
@@ -227,7 +227,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     middleButtonTitle: "Orta Tekerlek Tıkı (middle)",
     holdTimeoutOverrideLabel: "Basılı Tutma Süresi (ms, opsiyonel)",
     middleButtonHint:
-      "Kısa tıklama normal orta tık (MiddleClick) yapar; 2000 ms basılı tutunca dolum halkası tamamlanıp Actions Ring açılır.",
+      "Tek tıklama Actions Ring'i açar; dilime sürükleyip sol tıkla çalıştırabilirsin (sağ tık veya merkez iptal eder). İstersen basılı tutma moduna geçebilirsin.",
     tapAction: "Tek Tıklama (Tap)",
     tapActionOptional: "Tek Tıklama (opsiyonel)",
     holdAction: "Basılı Tutma (Hold)",
