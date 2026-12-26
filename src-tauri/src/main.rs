@@ -1,11 +1,21 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-/// Prevents WebKitGTK DMA-BUF / hybrid-GPU (Intel+NVIDIA) VBlank spinning and cuts ~80 MB PSS
-/// on Linux Wayland sessions unless explicitly overridden by the user.
+/// Configures Linux GTK/WebKit runtime defaults before Tauri initializes:
+/// 1. When `DISPLAY` is available (native X11 or XWayland on GNOME/KDE/Hyprland/Sway) and
+///    `GDK_BACKEND` is unset, use `GDK_BACKEND=x11` so the transparent Actions Ring window gets
+///    pixel-exact multi-monitor positioning and true per-monitor `work_area()` with zero extension
+///    or re-login required.
+/// 2. Disable WebKitGTK DMA-BUF renderer to avoid hybrid-GPU VBlank spinning and cut idle RAM.
 #[cfg(target_os = "linux")]
 fn configure_linux_webkit_env() {
-    if std::env::var_os("WAYLAND_DISPLAY").is_some()
-        && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+    let has_display = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+    let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+
+    if has_display && std::env::var_os("GDK_BACKEND").is_none() {
+        std::env::set_var("GDK_BACKEND", "x11");
+    }
+
+    if (has_wayland || has_display) && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
     {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }

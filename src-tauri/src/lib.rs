@@ -7,9 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde::Serialize;
-use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, State, WindowEvent,
-};
+#[cfg(target_os = "linux")]
+use tauri::LogicalPosition;
+#[cfg(not(target_os = "linux"))]
+use tauri::PhysicalPosition;
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, RunEvent, State, WindowEvent};
 use tracing_subscriber::EnvFilter;
 
 use crate::core::audio::{HapticAudioPlayer, HapticCue};
@@ -249,6 +251,102 @@ fn collect_monitor_geometries(win: &tauri::WebviewWindow) -> Vec<MonitorGeometry
         .collect()
 }
 
+fn resolve_live_cursor(
+    app: &AppHandle,
+    event_x: Option<i32>,
+    event_y: Option<i32>,
+) -> Option<(i32, i32)> {
+    if let Some(pos) = event_x.zip(event_y) {
+        return Some(pos);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let is_wayland =
+            platform::linux::detect_session_kind() == platform::linux::LinuxSessionKind::Wayland;
+        if platform::linux::is_using_x11_windowing() {
+            if let Some(pos) = platform::linux::x11_cursor::query_cursor_position(is_wayland) {
+                return Some(pos);
+            }
+        }
+        if is_wayland
+            && platform::linux::detect_desktop() == platform::linux::LinuxDesktop::Hyprland
+        {
+            if let Some(pos) = platform::linux::x11_cursor::query_hyprland_cursor() {
+                return Some(pos);
+            }
+        }
+    }
+
+    app.cursor_position()
+        .ok()
+        .map(|p| (p.x.round() as i32, p.y.round() as i32))
+}
+
+fn apply_ring_position(
+    win: &tauri::WebviewWindow,
+    placement: crate::core::placement::RingPlacement,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        // In tao's Linux backend, `PhysicalPosition` is divided by the window's potentially stale
+        // `scale_factor()` before calling `gtk_window_move`. Passing `LogicalPosition` computed
+        // from the target monitor's scale factor places the surface accurately across mixed-HiDPI
+        // setups.
+        let scale = if placement.scale_factor.is_finite() && placement.scale_factor > 0.0 {
+            placement.scale_factor
+        } else {
+            1.0
+        };
+        let _ = win.set_position(LogicalPosition::new(
+            placement.x as f64 / scale,
+            placement.y as f64 / scale,
+        ));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = win.set_position(PhysicalPosition::new(placement.x, placement.y));
+    }
+}
+
+fn resolve_ring_window_mode(
+    app: &AppHandle,
+    x: Option<i32>,
+    y: Option<i32>,
+) -> (RingWindowMode, bool) {
+    #[cfg(target_os = "linux")]
+    {
+        if platform::linux::is_using_x11_windowing() {
+            return (RingWindowMode::FloatingPhysical { x, y }, false);
+        }
+
+        if let Some(pw) = platform::linux::gnome_ext::query_pointer_and_work_area() {
+            let (gx, gy) = crate::core::placement::compute_logical_ring_placement(
+                pw.cursor_x,
+                pw.cursor_y,
+                RING_LOGICAL_SIZE,
+                pw.work_x,
+                pw.work_y,
+                pw.work_width,
+                pw.work_height,
+            );
+            return (RingWindowMode::FloatingGnomeLogical { x: gx, y: gy }, false);
+        }
+
+        let supports_global = app.state::<AppState>().env_info.supports_global_cursor;
+        if supports_global {
+            (RingWindowMode::FloatingPhysical { x, y }, false)
+        } else {
+            (RingWindowMode::MaximizedWaylandFallback, true)
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        (RingWindowMode::FloatingPhysical { x, y }, false)
+    }
+}
+
 fn show_ring_window(app: &AppHandle, mode: RingWindowMode, interactive: bool) {
     let Some(win) = app.get_webview_window(RING_WINDOW_LABEL) else {
         tracing::warn!("pre-created actions-ring window not found");
@@ -282,27 +380,35 @@ fn show_ring_window(app: &AppHandle, mode: RingWindowMode, interactive: bool) {
                 RING_LOGICAL_SIZE as f64,
                 RING_LOGICAL_SIZE as f64,
             ));
-            let resolved = x.zip(y).or_else(|| {
-                app.cursor_position()
-                    .ok()
-                    .map(|p| (p.x.round() as i32, p.y.round() as i32))
-            });
-            if let Some((cx, cy)) = resolved {
+            let resolved = resolve_live_cursor(app, x, y);
+            let placement = if let Some((cx, cy)) = resolved {
                 let monitors = collect_monitor_geometries(&win);
-                if let Some(placement) =
-                    compute_ring_placement(cx, cy, RING_LOGICAL_SIZE, &monitors)
-                {
-                    let _ = win.set_position(PhysicalPosition::new(placement.x, placement.y));
-                } else {
+                compute_ring_placement(cx, cy, RING_LOGICAL_SIZE, &monitors).or_else(|| {
                     let half = (RING_LOGICAL_SIZE / 2) as i32;
-                    let _ = win.set_position(PhysicalPosition::new(cx - half, cy - half));
-                }
+                    Some(crate::core::placement::RingPlacement {
+                        x: cx - half,
+                        y: cy - half,
+                        size_px: RING_LOGICAL_SIZE,
+                        scale_factor: 1.0,
+                        clamped: false,
+                    })
+                })
+            } else {
+                None
+            };
+            if let Some(p) = placement {
+                apply_ring_position(&win, p);
             } else {
                 let _ = win.center();
             }
             // Call `show()` BEFORE `set_ignore_cursor_events()`: on Linux GTK3/Wayland,
             // tao unwraps `gtk::Window::window()` inside `CursorIgnoreEvents(true)`.
             let _ = win.show();
+            if let Some(p) = placement {
+                // Re-apply position right after map so X11/XWayland WMs honor exact coordinates
+                // across hide/show cycles and monitor boundaries.
+                apply_ring_position(&win, p);
+            }
             let _ = win.set_ignore_cursor_events(!interactive);
         }
     }
@@ -340,7 +446,8 @@ impl EngineObserver for TauriEngineObserver {
                 let _ = self
                     .app
                     .emit_to(RING_WINDOW_LABEL, "ring://command", payload);
-                show_ring_window(&self.app, RingWindowMode::FloatingPhysical { x, y }, false);
+                let (win_mode, _) = resolve_ring_window_mode(&self.app, x, y);
+                show_ring_window(&self.app, win_mode, false);
             }
             RingUiCommand::Show {
                 x,
@@ -349,46 +456,13 @@ impl EngineObserver for TauriEngineObserver {
                 items,
             } => {
                 let current_cfg = self.config_manager.current();
-                let supports_global = self.app.state::<AppState>().env_info.supports_global_cursor;
 
                 // Resolve best multi-monitor positioning path for this OS / compositor:
-                // 1. Windows & X11: exact physical coordinates + per-monitor HiDPI scale & work_area.
-                // 2. GNOME Wayland with companion extension: exact logical coords across all monitors.
-                // 3. Wayland fallback: maximized transparent overlay anchored at live pointer.
-                #[cfg(target_os = "linux")]
-                let gnome_logical = if !supports_global {
-                    platform::linux::gnome_ext::query_pointer_and_work_area().map(|pw| {
-                        crate::core::placement::compute_logical_ring_placement(
-                            pw.cursor_x,
-                            pw.cursor_y,
-                            RING_LOGICAL_SIZE,
-                            pw.work_x,
-                            pw.work_y,
-                            pw.work_width,
-                            pw.work_height,
-                        )
-                    })
-                } else {
-                    None
-                };
-                #[cfg(not(target_os = "linux"))]
-                let gnome_logical: Option<(i32, i32)> = None;
-
-                let (win_mode, fullscreen_anchor) = if supports_global {
-                    (RingWindowMode::FloatingPhysical { x, y }, false)
-                } else if let Some((gx, gy)) = gnome_logical {
-                    #[cfg(target_os = "linux")]
-                    {
-                        (RingWindowMode::FloatingGnomeLogical { x: gx, y: gy }, false)
-                    }
-                    #[cfg(not(target_os = "linux"))]
-                    {
-                        let _ = (gx, gy);
-                        (RingWindowMode::FloatingPhysical { x, y }, false)
-                    }
-                } else {
-                    (RingWindowMode::MaximizedWaylandFallback, true)
-                };
+                // 1. Windows & Linux X11/XWayland (`GDK_BACKEND=x11`): exact coordinates + per-monitor
+                //    HiDPI scale & work_area (works immediately with zero extension / re-login).
+                // 2. Pure GNOME Wayland (no DISPLAY) with companion extension: exact logical coords.
+                // 3. Pure Wayland fallback: maximized transparent overlay anchored at live pointer.
+                let (win_mode, fullscreen_anchor) = resolve_ring_window_mode(&self.app, x, y);
 
                 let pointer_driven = toggle_mode;
                 let interactive = toggle_mode || fullscreen_anchor;

@@ -3,6 +3,7 @@ pub mod injector;
 pub mod interceptor;
 pub mod keymap;
 pub mod window_watcher;
+pub mod x11_cursor;
 
 use std::fs;
 
@@ -79,6 +80,19 @@ pub fn detect_distro() -> Option<String> {
     None
 }
 
+pub fn is_using_x11_windowing() -> bool {
+    let gdk_backend = std::env::var("GDK_BACKEND")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if gdk_backend == "wayland" {
+        return false;
+    }
+    if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    detect_session_kind() == LinuxSessionKind::X11
+}
+
 pub fn detect_runtime_env() -> RuntimeEnvInfo {
     let session = detect_session_kind();
     let desktop = detect_desktop();
@@ -88,6 +102,10 @@ pub fn detect_runtime_env() -> RuntimeEnvInfo {
         LinuxSessionKind::X11 => Some("x11".to_string()),
         LinuxSessionKind::Unknown => None,
     };
+
+    let supports_global_cursor = is_using_x11_windowing()
+        || (matches!(session, LinuxSessionKind::Wayland)
+            && matches!(desktop, LinuxDesktop::Hyprland));
 
     let desktop_str = match desktop {
         LinuxDesktop::Gnome => Some("GNOME".to_string()),
@@ -103,7 +121,7 @@ pub fn detect_runtime_env() -> RuntimeEnvInfo {
         distro: detect_distro(),
         session_type: session_str,
         desktop_env: desktop_str,
-        supports_global_cursor: matches!(session, LinuxSessionKind::X11),
+        supports_global_cursor,
     }
 }
 
