@@ -17,6 +17,7 @@ declare module "node:fs" {
   export interface Stats {
     size: number;
     mode: number;
+    isFile(): boolean;
   }
   const fs: {
     existsSync(path: string): boolean;
@@ -31,4 +32,11 @@ declare module "node:path" {
     resolve(...paths: string[]): string;
   };
   export default path;
+}
+
+declare module "node:process" {
+  const proc: {
+    platform: string;
+  };
+  export default proc;
 }

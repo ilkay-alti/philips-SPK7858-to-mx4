@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import process from "node:process";
 
 describe("project configuration & packaging invariants", () => {
   it("tauri.conf.json pre-creates hidden transparent frameless actions-ring window", () => {
@@ -29,9 +30,12 @@ describe("project configuration & packaging invariants", () => {
     }
   });
 
-  it("setup-linux-udev.sh exists and is executable", () => {
+  it("setup-linux-udev.sh exists and is executable on POSIX", () => {
     const scriptPath = path.resolve("scripts/setup-linux-udev.sh");
     const stat = fs.statSync(scriptPath);
-    assert.ok((stat.mode & 0o111) !== 0, "setup-linux-udev.sh must be executable");
+    assert.ok(stat.isFile() && stat.size > 0, "setup-linux-udev.sh must be a non-empty file");
+    if (process.platform !== "win32") {
+      assert.ok((stat.mode & 0o111) !== 0, "setup-linux-udev.sh must be executable");
+    }
   });
 });
