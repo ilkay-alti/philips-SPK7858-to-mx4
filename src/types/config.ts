@@ -69,6 +69,7 @@ export interface RingItem {
 
 export interface AppConfig {
   language: Language;
+  autostart: boolean;
   device_filter: string;
   gesture_threshold_px: number;
   hold_timeout_ms: number;
@@ -91,6 +92,7 @@ export interface ConfigStatus {
   engine_running: boolean;
   engine_error: string | null;
   tray_available: boolean;
+  autostart_enabled: boolean;
   config: AppConfig;
 }
 

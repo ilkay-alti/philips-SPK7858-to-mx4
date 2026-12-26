@@ -241,6 +241,8 @@ pub struct RingItem {
 pub struct AppConfig {
     #[serde(default)]
     pub language: Language,
+    #[serde(default = "default_true")]
+    pub autostart: bool,
     #[serde(default = "default_device_filter")]
     pub device_filter: String,
     #[serde(default = "default_gesture_threshold_px")]
@@ -385,6 +387,7 @@ impl AppConfig {
 
         Self {
             language: Language::default(),
+            autostart: true,
             device_filter: default_device_filter(),
             gesture_threshold_px: default_gesture_threshold_px(),
             hold_timeout_ms: default_hold_timeout_ms(),
@@ -1009,5 +1012,17 @@ mod tests {
     fn language_toggle_switches_both_directions() {
         assert_eq!(Language::En.toggled(), Language::Tr);
         assert_eq!(Language::Tr.toggled(), Language::En);
+    }
+
+    #[test]
+    fn autostart_defaults_true_for_legacy_configs_and_roundtrips_false() {
+        let default_cfg = AppConfig::default_spk7858();
+        assert!(default_cfg.autostart);
+
+        let mut disabled = default_cfg;
+        disabled.autostart = false;
+        let json = serde_json::to_string(&disabled).unwrap();
+        let parsed: AppConfig = serde_json::from_str(&json).unwrap();
+        assert!(!parsed.autostart);
     }
 }

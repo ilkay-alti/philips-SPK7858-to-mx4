@@ -1,6 +1,6 @@
 [package]
 name = "philips-spk7858-open-mouse"
-version = "1.0.0"
+version = "1.1.0"
 description = "Cross-platform low-latency remapper, gesture engine, and Actions Ring for Philips SPK7858 and multi-button mice"
 authors = ["ilkay Altınışık"]
 repository = "https://github.com/ilkay-alti/philips-SPK7858-to-mx4"
@@ -16,7 +16,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2", features = ["tray-icon", "image-png", "linux-ksni"] }
+tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -39,6 +40,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_UI_Accessibility",
     "Win32_System_Threading",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
 ] }
 
 [profile.release]

@@ -2,6 +2,24 @@
 
 All notable changes to **Philips SPK7858 Open Mouse** are documented in this file.
 
+## [1.1.0] - 2026-12-26
+
+### Added
+
+- **Cross-Platform Silent Autostart (`platform/autostart.rs`):**
+  - Linux (Arch, Ubuntu, Debian, Fedora, AppImage): XDG Autostart (`~/.config/autostart/philips-spk7858-open-mouse.desktop`) with `--background` and automatic `$APPIMAGE` path preservation.
+  - Windows 10/11 (NSIS `.exe`, `.msi`, portable): non-elevated `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` registration with `--background`.
+  - Enabled by default (`"autostart": true` in `config.json`) with live toggles in **Settings -> Device & System** and the **System Tray** menu.
+- **Direct Left-Click System Tray & `linux-ksni` Backend:**
+  - Switched Linux tray to Tauri v2's pure-Rust D-Bus `linux-ksni` (`StatusNotifierItem`), removing runtime `libayatana-appindicator` `.so` coupling across distros.
+  - Left-clicking (or middle-clicking) the top-bar / taskbar tray icon now opens and focuses the Settings window directly on both Linux and Windows; right-click opens the full quick-action menu.
+  - Upgraded `tray-icon.png` with a high-contrast anti-aliased ring icon visible on both dark and light panels.
+- **Single-Instance Guard & Zero-Flash Background Startup:**
+  - Added `tauri-plugin-single-instance` so launching the app while already running in the background focuses the existing Settings window instead of conflicting on `evdev`.
+  - Set `main` window initially hidden (`visible: false`) so `--background` login launches never flash a window on screen.
+- **Arch GNOME Setup Automation:**
+  - Updated `scripts/setup-linux-udev.sh` to automatically install and enable `gnome-shell-extension-appindicator` on Arch GNOME systems, and added `/etc/xdg/autostart` to `packaging/arch/PKGBUILD`.
+
 ## [1.0.0] - 2026-12-26
 
 ### Added

@@ -44,6 +44,11 @@ jobs:
 
           Low-latency, cross-platform (**Linux & Windows**) MX Master 4 / Options+-class remapper, 4-way gestures, app-specific profiles, Software SmartShift, Shift Layer, psychoacoustic audio haptics, and radial **Actions Ring**.
 
+          ### Highlights
+          - Silent background autostart on login across **Windows** (`HKCU\...\Run`), **Ubuntu/Debian/Fedora/AppImage** (`~/.config/autostart`), and **Arch Linux** (`PKGBUILD`).
+          - Direct left-click on the top-bar / system tray icon opens Settings immediately (`linux-ksni` StatusNotifierItem + Win32 tray); right-click opens quick controls.
+          - Single-instance guard: re-launching while running in the background focuses the existing Settings window instead of starting a duplicate engine.
+
           ### Downloads
           - **Windows 10/11:** \`*-setup.exe\` (bilingual EN/TR NSIS installer) or \`*.msi\`
           - **Debian / Ubuntu:** \`*.deb\`

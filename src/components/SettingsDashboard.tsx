@@ -129,6 +129,22 @@ export function SettingsDashboard() {
     }
   }
 
+  async function handleAutostartToggle(enabled: boolean) {
+    setFeedback(null);
+    try {
+      const data = await invoke<ConfigStatus>("set_autostart", { enabled });
+      setStatus(data);
+      setDraft((prev) => (prev ? { ...prev, autostart: enabled } : cloneConfig(data.config)));
+      const msgT = TRANSLATIONS[data.config.language];
+      setFeedback({
+        kind: "ok",
+        text: enabled ? msgT.autostartEnabledMsg : msgT.autostartDisabledMsg,
+      });
+    } catch (err) {
+      setFeedback({ kind: "error", text: String(err) });
+    }
+  }
+
   async function handleReload() {
     setReloading(true);
     setFeedback(null);
@@ -1127,6 +1143,21 @@ export function SettingsDashboard() {
                   </div>
                   <span className="text-[11px] text-zinc-400">{t.languageHint}</span>
                 </div>
+              </div>
+
+              <div className="sm:col-span-2 rounded-md border border-zinc-800 bg-zinc-950/60 p-3">
+                <label className="flex cursor-pointer items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-medium text-zinc-100">{t.autostartLabel}</div>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">{t.autostartHint}</p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={status.autostart_enabled}
+                    onChange={(e) => void handleAutostartToggle(e.target.checked)}
+                    className="h-4 w-4 shrink-0 accent-sky-400"
+                  />
+                </label>
               </div>
 
               <div className="sm:col-span-2">

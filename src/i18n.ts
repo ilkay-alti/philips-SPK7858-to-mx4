@@ -82,6 +82,10 @@ export interface Translations {
   cursorGlobal: string;
   cursorCenteredWayland: string;
   configPathLabel: string;
+  autostartLabel: string;
+  autostartHint: string;
+  autostartEnabledMsg: string;
+  autostartDisabledMsg: string;
   languageLabel: string;
   languageHint: string;
   unsavedChanges: string;
@@ -179,6 +183,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     cursorGlobal: "Global",
     cursorCenteredWayland: "Centered (Wayland)",
     configPathLabel: "config.json Path",
+    autostartLabel: "Start automatically in background at login",
+    autostartHint:
+      "Launches silently into the top bar / system tray on boot (Linux XDG Autostart & Windows Startup). Left-click the tray icon to open Settings.",
+    autostartEnabledMsg: "Autostart at login enabled.",
+    autostartDisabledMsg: "Autostart at login disabled.",
     languageLabel: "Interface Language",
     languageHint: "Applies immediately to Settings, Actions Ring, and System Tray.",
     unsavedChanges: "Unsaved changes in config.json",
@@ -274,6 +283,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     cursorGlobal: "Global",
     cursorCenteredWayland: "Ortalanmış (Wayland)",
     configPathLabel: "config.json Dosya Yolu",
+    autostartLabel: "Sistem açılışında arka planda otomatik başlat",
+    autostartHint:
+      "Açılışta pencere göstermeden üst menüde / sistem tepsisinde başlar (Linux XDG Autostart & Windows Başlangıç). İkonu sol tıklayınca Ayarlar doğrudan açılır.",
+    autostartEnabledMsg: "Açılışta otomatik başlatma etkinleştirildi.",
+    autostartDisabledMsg: "Açılışta otomatik başlatma kapatıldı.",
     languageLabel: "Arayüz Dili",
     languageHint: "Ayarlar, Actions Ring ve Sistem Tepsisine anında uygulanır.",
     unsavedChanges: "config.json içinde kaydedilmemiş değişiklikler var",

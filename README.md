@@ -27,7 +27,7 @@ cd packaging/arch && makepkg -si
 - **Psychoacoustic PCM Audio Haptics:** Real-time Rust audio synthesizer (`cpal`) with 3 sound themes (`taptic`, `mechanical`, `digital`) and automatic 2.5 s idle stream drop for `0%` idle CPU.
 - **Software SmartShift:** Vertical scroll velocity acceleration (`2x–4x`) with decaying virtual inertia on fast flicks and instant braking on reverse scroll or button click.
 - **Shift Layer (Hyper-Shift):** Hold `side_forward` to turn scroll into Zoom (`Ctrl+Equal` / `Ctrl+Minus`), horizontal scroll into track controls (`MediaPrev` / `MediaNext`), and middle click into Zoom Reset (`Ctrl+0`).
-- **System Tray & Bilingual UI (Türkçe / English):** Background operation, live active profile indicator, one-click Pause/Resume, Haptics toggle, live **TR | EN** language switching, `config.json` hot-reload, and clean exit (`ungrab` / `UnhookWindowsHookEx`).
+- **System Tray, Autostart & Bilingual UI (Türkçe / English):** Silent background autostart on login across **Linux** (XDG Autostart + AppImage support) and **Windows** (`HKCU\...\Run`), single-instance guard, direct left-click top-bar/tray icon to open Settings (`linux-ksni` + Win32), right-click quick controls (Pause/Resume, Haptics, Autostart, live **TR | EN** switch, `config.json` reload), and clean exit (`ungrab` / `UnhookWindowsHookEx`).
 
 ---
 
@@ -74,7 +74,7 @@ sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev
 
 ### 2. GNOME Wayland Notes
 
-- **System Tray Icon:** Install/enable the **AppIndicator and KStatusNotifierItem Support** GNOME Shell extension (`gnome-shell-extension-appindicator` on Arch/AUR) so the tray icon appears in the top bar. If unavailable, the app still runs cleanly without crashing.
+- **System Tray Icon:** Uses pure-Rust D-Bus StatusNotifierItem (`linux-ksni`), so left-clicking the top-bar icon opens Settings directly and right-click opens quick controls. On **Ubuntu**, AppIndicator support is pre-installed; on **Arch GNOME**, `sudo ./scripts/setup-linux-udev.sh` installs and enables `gnome-shell-extension-appindicator` automatically (re-login once on Wayland if installed for the first time). If unavailable, the app still runs cleanly without crashing.
 - **App-Specific Profiles on GNOME Wayland:** GNOME Wayland restricts arbitrary active-window queries by default. Install either the **Focused Window D-Bus** or **Window Calls** GNOME Shell extension to enable automatic per-app profile switching; without them, the engine runs on the `Default` profile with zero polling overhead. (X11 via `xprop`, Hyprland via `hyprctl`, and Sway via `swaymsg` work out of the box.)
 - **Actions Ring Position on Wayland:** Because Wayland hides global cursor coordinates from clients, the Actions Ring centers cleanly on screen and tracks relative `evdev` `(dx, dy)` movement directly.
 

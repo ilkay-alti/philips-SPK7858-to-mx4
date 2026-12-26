@@ -29,13 +29,17 @@ udevadm trigger --sysname-match=uinput
 
 if [[ -f /etc/arch-release ]]; then
   echo "[4/4] Arch Linux detected: verifying Tauri/Tray packages..."
-  pacman -S --needed --noconfirm webkit2gtk-4.1 gtk3 libayatana-appindicator librsvg
-  echo ""
-  echo "GNOME Wayland note:"
-  echo "  - Enable 'AppIndicator and KStatusNotifierItem Support' GNOME Shell extension"
-  echo "    (e.g. pacman/AUR 'gnome-shell-extension-appindicator') so the system tray icon is visible."
+  pacman -S --needed --noconfirm webkit2gtk-4.1 gtk3 librsvg alsa-lib
+  if command -v gnome-shell >/dev/null 2>&1; then
+    echo "GNOME Shell detected: installing & enabling AppIndicator top-bar tray extension..."
+    pacman -S --needed --noconfirm gnome-shell-extension-appindicator
+    if [[ -n "${TARGET_USER:-}" && "$TARGET_USER" != "root" ]]; then
+      su - "$TARGET_USER" -c 'gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com' 2>/dev/null || true
+    fi
+    echo "  - If the top-bar tray icon does not appear immediately on GNOME Wayland, log out and back in once."
+  fi
 else
-  echo "[4/4] Non-Arch distro detected; install libayatana-appindicator3-dev / gtk3 via your package manager."
+  echo "[4/4] Non-Arch distro detected; install libwebkit2gtk-4.1-dev, libgtk-3-dev, librsvg2-dev, and libasound2-dev via your package manager."
 fi
 
 echo ""

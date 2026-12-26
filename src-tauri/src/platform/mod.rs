@@ -7,6 +7,7 @@ use thiserror::Error;
 use crate::core::actions::Action;
 use crate::core::profile::ActiveWindowInfo;
 
+pub mod autostart;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "windows")]

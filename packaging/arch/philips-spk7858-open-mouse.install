@@ -4,9 +4,12 @@ post_install() {
   1. Add your user to the 'input' group so evdev/uinput works without root:
        sudo usermod -aG input "$USER"
      Then log out and back in.
-  2. On GNOME Wayland, enable the 'AppIndicator and KStatusNotifierItem Support'
-     extension for the System Tray icon, and optionally 'Focused Window D-Bus'
-     or 'Window Calls' for automatic per-app profile switching.
+  2. Autostart at login (--background) is enabled by default via XDG autostart
+     and can be toggled in Settings -> Device & System or the System Tray menu.
+  3. On GNOME Wayland, install & enable the AppIndicator top-bar extension:
+       sudo pacman -S gnome-shell-extension-appindicator
+       gnome-extensions enable appindicatorsupport@rgcjonas.gmail.com
+     Left-clicking the top-bar icon opens Settings directly; right-click opens the menu.
 EOF
 }
 

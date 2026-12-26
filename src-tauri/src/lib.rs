@@ -34,6 +34,7 @@ pub struct ConfigStatusDto {
     pub engine_running: bool,
     pub engine_error: Option<String>,
     pub tray_available: bool,
+    pub autostart_enabled: bool,
     pub config: AppConfig,
 }
 
@@ -100,11 +101,30 @@ impl AppState {
         let profile = self.current_profile_name();
         let paused = self.is_paused();
         let cfg = self.config_manager.current();
+        let autostart_enabled = platform::autostart::is_enabled();
         if let Ok(guard) = self.tray.lock() {
             if let Some(controller) = guard.as_ref() {
-                controller.update_status(&profile, paused, cfg.haptics.enabled, cfg.language);
+                controller.update_status(
+                    &profile,
+                    paused,
+                    cfg.haptics.enabled,
+                    autostart_enabled,
+                    cfg.language,
+                );
             }
         }
+    }
+
+    pub fn set_autostart_state(&self, enabled: bool) -> Result<(), String> {
+        platform::autostart::set_enabled(enabled).map_err(|err| err.to_string())?;
+        let mut cfg = self.config_manager.current();
+        cfg.autostart = enabled;
+        self.config_manager
+            .save(&cfg)
+            .map_err(|err| err.to_string())?;
+        self.notify_config_reloaded(cfg);
+        self.sync_tray();
+        Ok(())
     }
 
     pub fn status_dto(&self) -> ConfigStatusDto {
@@ -123,6 +143,7 @@ impl AppState {
             engine_running,
             engine_error,
             tray_available: self.tray_available(),
+            autostart_enabled: platform::autostart::is_enabled(),
             config: self.config_manager.current(),
         }
     }
@@ -319,6 +340,18 @@ fn set_language(
 }
 
 #[tauri::command]
+fn set_autostart(
+    enabled: bool,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<ConfigStatusDto, String> {
+    state.set_autostart_state(enabled)?;
+    let dto = state.status_dto();
+    let _ = app.emit("config://reloaded", dto.clone());
+    Ok(dto)
+}
+
+#[tauri::command]
 fn set_paused(paused: bool, state: State<'_, AppState>, app: AppHandle) -> ConfigStatusDto {
     state.set_paused_state(paused);
     let dto = state.status_dto();
@@ -388,6 +421,14 @@ pub fn run() {
     let profile_for_setup = Arc::clone(&active_profile);
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let is_background = args
+                .iter()
+                .any(|arg| arg == "--background" || arg == "--minimized");
+            if !is_background {
+                tray::show_settings_window(app);
+            }
+        }))
         .manage(AppState {
             config_manager: Arc::clone(&config_manager),
             env_info,
@@ -412,17 +453,25 @@ pub fn run() {
         })
         .setup(move |app| {
             let initial_cfg = manager_for_setup.current();
-            let tray_controller =
-                tray::setup_tray(app, initial_cfg.language, initial_cfg.haptics.enabled)?;
+            if !cfg!(debug_assertions) {
+                if let Err(err) = platform::autostart::set_enabled(initial_cfg.autostart) {
+                    tracing::warn!(%err, "failed to sync OS autostart state on startup");
+                }
+            }
+            let autostart_active = platform::autostart::is_enabled();
+            let tray_controller = tray::setup_tray(
+                app,
+                initial_cfg.language,
+                initial_cfg.haptics.enabled,
+                autostart_active,
+            )?;
             let has_tray = tray_controller.is_some();
             if let Ok(mut slot) = app.state::<AppState>().tray.lock() {
                 *slot = tray_controller;
             }
 
-            if start_background && has_tray {
-                if let Some(main_win) = app.get_webview_window("main") {
-                    let _ = main_win.hide();
-                }
+            if !start_background || !has_tray {
+                tray::show_settings_window(app.handle());
             }
 
             let observer = Arc::new(TauriEngineObserver {
@@ -479,6 +528,7 @@ pub fn run() {
             reload_config,
             save_config,
             set_language,
+            set_autostart,
             set_paused,
             test_haptic_sound,
             preview_actions_ring
