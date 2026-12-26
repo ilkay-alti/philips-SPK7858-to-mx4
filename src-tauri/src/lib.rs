@@ -17,11 +17,21 @@ use crate::core::config::{
     AppConfig, ConfigManager, ConfigWatcherHandle, HapticTheme, Language, RingItem,
 };
 use crate::core::engine::{EngineObserver, EngineRuntime, RingUiCommand};
+use crate::core::placement::{compute_ring_placement, MonitorGeometry};
 use crate::platform::RuntimeEnvInfo;
 use crate::tray::TrayController;
 
 const RING_WINDOW_LABEL: &str = "actions-ring";
-const RING_WINDOW_HALF_PX: i32 = 180;
+const RING_WINDOW_TITLE: &str = "Actions Ring";
+const RING_LOGICAL_SIZE: u32 = 360;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GnomeIntegrationDto {
+    pub installed: bool,
+    pub enabled: bool,
+    pub active: bool,
+    pub extension_dir: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ConfigStatusDto {
@@ -37,6 +47,7 @@ pub struct ConfigStatusDto {
     pub engine_error: Option<String>,
     pub tray_available: bool,
     pub autostart_enabled: bool,
+    pub gnome_integration: Option<GnomeIntegrationDto>,
     pub config: AppConfig,
 }
 
@@ -135,19 +146,23 @@ impl AppState {
         let engine_running = self.engine.lock().map(|g| g.is_some()).unwrap_or(false);
         let engine_error = self.engine_error.lock().ok().and_then(|g| g.clone());
 
+        let gnome_integration = current_gnome_integration_dto(&self.env_info);
+
         ConfigStatusDto {
             config_path: self.config_manager.path().display().to_string(),
             os: self.env_info.os.clone(),
             distro: self.env_info.distro.clone(),
             session_type: self.env_info.session_type.clone(),
             desktop_env: self.env_info.desktop_env.clone(),
-            supports_global_cursor: self.env_info.supports_global_cursor,
+            supports_global_cursor: self.env_info.supports_global_cursor
+                || gnome_integration.as_ref().is_some_and(|g| g.active),
             active_profile: self.current_profile_name(),
             paused: self.is_paused(),
             engine_running,
             engine_error,
             tray_available: self.tray_available(),
             autostart_enabled: platform::autostart::is_enabled(),
+            gnome_integration,
             config: self.config_manager.current(),
         }
     }
@@ -179,67 +194,118 @@ impl AppState {
     }
 }
 
-fn show_ring_window(
-    app: &AppHandle,
-    x: Option<i32>,
-    y: Option<i32>,
-    interactive: bool,
-    fullscreen_overlay: bool,
-) {
+fn current_gnome_integration_dto(env_info: &RuntimeEnvInfo) -> Option<GnomeIntegrationDto> {
+    #[cfg(target_os = "linux")]
+    {
+        let is_gnome_wayland = env_info.session_type.as_deref() == Some("wayland")
+            && env_info.desktop_env.as_deref() == Some("GNOME");
+        if is_gnome_wayland {
+            let st = platform::linux::gnome_ext::status();
+            return Some(GnomeIntegrationDto {
+                installed: st.installed,
+                enabled: st.enabled,
+                active: st.active,
+                extension_dir: st.extension_dir,
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = env_info;
+    None
+}
+
+enum RingWindowMode {
+    /// Windows, X11, or Preview: 360x360 floating window positioned via physical multi-monitor HiDPI math.
+    FloatingPhysical { x: Option<i32>, y: Option<i32> },
+    /// GNOME Wayland with companion extension: 360x360 floating window placed via Mutter logical coords.
+    #[cfg(target_os = "linux")]
+    FloatingGnomeLogical { x: i32, y: i32 },
+    /// Wayland fallback without companion extension: maximized transparent overlay anchored at pointer.
+    MaximizedWaylandFallback,
+}
+
+fn collect_monitor_geometries(win: &tauri::WebviewWindow) -> Vec<MonitorGeometry> {
+    let Ok(monitors) = win.available_monitors() else {
+        return Vec::new();
+    };
+    monitors
+        .into_iter()
+        .map(|m| {
+            let pos = m.position();
+            let sz = m.size();
+            let wa = m.work_area();
+            MonitorGeometry {
+                x: pos.x,
+                y: pos.y,
+                width: sz.width,
+                height: sz.height,
+                work_x: wa.position.x,
+                work_y: wa.position.y,
+                work_width: wa.size.width,
+                work_height: wa.size.height,
+                scale_factor: m.scale_factor(),
+            }
+        })
+        .collect()
+}
+
+fn show_ring_window(app: &AppHandle, mode: RingWindowMode, interactive: bool) {
     let Some(win) = app.get_webview_window(RING_WINDOW_LABEL) else {
         tracing::warn!("pre-created actions-ring window not found");
         return;
     };
 
-    if fullscreen_overlay {
-        // NEVER use `set_fullscreen(true)` on Wayland/GNOME (Mutter puts fullscreen windows
-        // over an opaque black backdrop). `maximize()` keeps full RGBA transparency, keeps the
-        // top bar visible, and automatically fills whichever monitor the cursor is currently on
-        // (including multi-monitor setups with differing resolutions).
-        let _ = win.maximize();
-    } else {
-        let _ = win.unmaximize();
-        let _ = win.set_size(LogicalSize::new(
-            (RING_WINDOW_HALF_PX * 2) as f64,
-            (RING_WINDOW_HALF_PX * 2) as f64,
-        ));
-        let resolved = x.zip(y).or_else(|| {
-            app.cursor_position()
-                .ok()
-                .map(|p| (p.x.round() as i32, p.y.round() as i32))
-        });
-        if let Some((cx, cy)) = resolved {
-            let mut tx = cx - RING_WINDOW_HALF_PX;
-            let mut ty = cy - RING_WINDOW_HALF_PX;
-            // Keep the 360x360 overlay inside monitor bounds so slices never clip off screen edges.
-            if let Ok(monitors) = win.available_monitors() {
-                if let Some(mon) = monitors.into_iter().find(|m| {
-                    let pos = m.position();
-                    let sz = m.size();
-                    cx >= pos.x
-                        && cx < pos.x + sz.width as i32
-                        && cy >= pos.y
-                        && cy < pos.y + sz.height as i32
-                }) {
-                    let pos = mon.position();
-                    let sz = mon.size();
-                    let max_x = pos.x + (sz.width as i32).saturating_sub(RING_WINDOW_HALF_PX * 2);
-                    let max_y = pos.y + (sz.height as i32).saturating_sub(RING_WINDOW_HALF_PX * 2);
-                    tx = tx.clamp(pos.x, max_x.max(pos.x));
-                    ty = ty.clamp(pos.y, max_y.max(pos.y));
+    match mode {
+        RingWindowMode::MaximizedWaylandFallback => {
+            // NEVER use `set_fullscreen(true)` on Wayland/GNOME (Mutter adds an opaque black
+            // backdrop). `maximize()` keeps full RGBA transparency and fills the active monitor.
+            let _ = win.maximize();
+            let _ = win.show();
+            let _ = win.set_ignore_cursor_events(!interactive);
+        }
+        #[cfg(target_os = "linux")]
+        RingWindowMode::FloatingGnomeLogical { x, y } => {
+            let _ = win.unmaximize();
+            let _ = win.set_size(LogicalSize::new(
+                RING_LOGICAL_SIZE as f64,
+                RING_LOGICAL_SIZE as f64,
+            ));
+            // Register pending target coordinates with the GNOME Shell extension BEFORE show()
+            // so Mutter moves the 360x360 surface on its very first mapped frame (zero flicker).
+            let _ = platform::linux::gnome_ext::place_window(RING_WINDOW_TITLE, x, y);
+            let _ = win.show();
+            let _ = win.set_ignore_cursor_events(!interactive);
+        }
+        RingWindowMode::FloatingPhysical { x, y } => {
+            let _ = win.unmaximize();
+            let _ = win.set_size(LogicalSize::new(
+                RING_LOGICAL_SIZE as f64,
+                RING_LOGICAL_SIZE as f64,
+            ));
+            let resolved = x.zip(y).or_else(|| {
+                app.cursor_position()
+                    .ok()
+                    .map(|p| (p.x.round() as i32, p.y.round() as i32))
+            });
+            if let Some((cx, cy)) = resolved {
+                let monitors = collect_monitor_geometries(&win);
+                if let Some(placement) =
+                    compute_ring_placement(cx, cy, RING_LOGICAL_SIZE, &monitors)
+                {
+                    let _ = win.set_position(PhysicalPosition::new(placement.x, placement.y));
+                } else {
+                    let half = (RING_LOGICAL_SIZE / 2) as i32;
+                    let _ = win.set_position(PhysicalPosition::new(cx - half, cy - half));
                 }
+            } else {
+                let _ = win.center();
             }
-            let _ = win.set_position(PhysicalPosition::new(tx, ty));
-        } else {
-            let _ = win.center();
+            // Call `show()` BEFORE `set_ignore_cursor_events()`: on Linux GTK3/Wayland,
+            // tao unwraps `gtk::Window::window()` inside `CursorIgnoreEvents(true)`.
+            let _ = win.show();
+            let _ = win.set_ignore_cursor_events(!interactive);
         }
     }
-
-    // Call `show()` BEFORE `set_ignore_cursor_events()`: on Linux GTK3/Wayland,
-    // tao unwraps `gtk::Window::window()` inside `CursorIgnoreEvents(true)`,
-    // which panics if the pre-created hidden window has not been realized yet.
-    let _ = win.show();
-    let _ = win.set_ignore_cursor_events(!interactive);
 }
 
 fn hide_ring_window(app: &AppHandle) {
@@ -274,7 +340,7 @@ impl EngineObserver for TauriEngineObserver {
                 let _ = self
                     .app
                     .emit_to(RING_WINDOW_LABEL, "ring://command", payload);
-                show_ring_window(&self.app, x, y, false, false);
+                show_ring_window(&self.app, RingWindowMode::FloatingPhysical { x, y }, false);
             }
             RingUiCommand::Show {
                 x,
@@ -284,9 +350,46 @@ impl EngineObserver for TauriEngineObserver {
             } => {
                 let current_cfg = self.config_manager.current();
                 let supports_global = self.app.state::<AppState>().env_info.supports_global_cursor;
-                // On Wayland, regular xdg_toplevel windows ignore set_position(), so we map a
-                // transparent fullscreen surface and anchor the SVG directly at the live cursor.
-                let fullscreen_anchor = !supports_global;
+
+                // Resolve best multi-monitor positioning path for this OS / compositor:
+                // 1. Windows & X11: exact physical coordinates + per-monitor HiDPI scale & work_area.
+                // 2. GNOME Wayland with companion extension: exact logical coords across all monitors.
+                // 3. Wayland fallback: maximized transparent overlay anchored at live pointer.
+                #[cfg(target_os = "linux")]
+                let gnome_logical = if !supports_global {
+                    platform::linux::gnome_ext::query_pointer_and_work_area().map(|pw| {
+                        crate::core::placement::compute_logical_ring_placement(
+                            pw.cursor_x,
+                            pw.cursor_y,
+                            RING_LOGICAL_SIZE,
+                            pw.work_x,
+                            pw.work_y,
+                            pw.work_width,
+                            pw.work_height,
+                        )
+                    })
+                } else {
+                    None
+                };
+                #[cfg(not(target_os = "linux"))]
+                let gnome_logical: Option<(i32, i32)> = None;
+
+                let (win_mode, fullscreen_anchor) = if supports_global {
+                    (RingWindowMode::FloatingPhysical { x, y }, false)
+                } else if let Some((gx, gy)) = gnome_logical {
+                    #[cfg(target_os = "linux")]
+                    {
+                        (RingWindowMode::FloatingGnomeLogical { x: gx, y: gy }, false)
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let _ = (gx, gy);
+                        (RingWindowMode::FloatingPhysical { x, y }, false)
+                    }
+                } else {
+                    (RingWindowMode::MaximizedWaylandFallback, true)
+                };
+
                 let pointer_driven = toggle_mode;
                 let interactive = toggle_mode || fullscreen_anchor;
                 let payload = RingEventPayload::Show {
@@ -302,11 +405,11 @@ impl EngineObserver for TauriEngineObserver {
                 let _ = self
                     .app
                     .emit_to(RING_WINDOW_LABEL, "ring://command", payload);
-                show_ring_window(&self.app, x, y, interactive, fullscreen_anchor);
+                show_ring_window(&self.app, win_mode, interactive);
                 if fullscreen_anchor {
                     let app_clone = self.app.clone();
                     std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(45));
+                        std::thread::sleep(std::time::Duration::from_millis(90));
                         if let Ok(guard) = app_clone.state::<AppState>().engine.lock() {
                             if let Some(rt) = guard.as_ref() {
                                 rt.nudge_pointer();
@@ -334,7 +437,11 @@ impl EngineObserver for TauriEngineObserver {
                 let _ = self
                     .app
                     .emit_to(RING_WINDOW_LABEL, "ring://command", payload);
-                show_ring_window(&self.app, None, None, false, false);
+                show_ring_window(
+                    &self.app,
+                    RingWindowMode::FloatingPhysical { x: None, y: None },
+                    false,
+                );
             }
             RingUiCommand::Hide => {
                 let _ =
@@ -448,6 +555,20 @@ fn set_ring_hover_slice(index: Option<usize>, state: State<'_, AppState>) {
 }
 
 #[tauri::command]
+fn install_gnome_integration(
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<ConfigStatusDto, String> {
+    #[cfg(target_os = "linux")]
+    {
+        platform::linux::gnome_ext::install_and_enable().map_err(|err| err.to_string())?;
+    }
+    let dto = state.status_dto();
+    let _ = app.emit("engine://status-changed", dto.clone());
+    Ok(dto)
+}
+
+#[tauri::command]
 fn preview_actions_ring(open: bool, state: State<'_, AppState>, app: AppHandle) {
     if open {
         let cfg = state.config_manager.current();
@@ -462,7 +583,11 @@ fn preview_actions_ring(open: bool, state: State<'_, AppState>, app: AppHandle) 
             items: cfg.actions_ring,
         };
         let _ = app.emit_to(RING_WINDOW_LABEL, "ring://command", payload);
-        show_ring_window(&app, None, None, true, false);
+        show_ring_window(
+            &app,
+            RingWindowMode::FloatingPhysical { x: None, y: None },
+            true,
+        );
     } else {
         let _ = app.emit_to(RING_WINDOW_LABEL, "ring://command", RingEventPayload::Hide);
         hide_ring_window(&app);
@@ -553,7 +678,15 @@ pub fn run() {
                 *slot = tray_controller;
             }
 
-            if !app.state::<AppState>().env_info.supports_global_cursor {
+            let needs_wayland_fallback = {
+                let st = app.state::<AppState>();
+                #[cfg(target_os = "linux")]
+                let gnome_active = platform::linux::gnome_ext::is_active();
+                #[cfg(not(target_os = "linux"))]
+                let gnome_active = false;
+                !st.env_info.supports_global_cursor && !gnome_active
+            };
+            if needs_wayland_fallback {
                 if let Some(ring_win) = app.get_webview_window(RING_WINDOW_LABEL) {
                     let _ = ring_win.maximize();
                 }
@@ -621,6 +754,7 @@ pub fn run() {
             set_paused,
             test_haptic_sound,
             set_ring_hover_slice,
+            install_gnome_integration,
             preview_actions_ring
         ])
         .build(tauri::generate_context!())

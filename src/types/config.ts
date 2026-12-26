@@ -80,6 +80,13 @@ export interface AppConfig {
   actions_ring: RingItem[];
 }
 
+export interface GnomeIntegrationStatus {
+  installed: boolean;
+  enabled: boolean;
+  active: boolean;
+  extension_dir: string;
+}
+
 export interface ConfigStatus {
   config_path: string;
   os: string;
@@ -93,6 +100,7 @@ export interface ConfigStatus {
   engine_error: string | null;
   tray_available: boolean;
   autostart_enabled: boolean;
+  gnome_integration: GnomeIntegrationStatus | null;
   config: AppConfig;
 }
 

@@ -1,0 +1,8 @@
+{
+  "uuid": "openmouse-integration@openmouse.dev",
+  "name": "Philips SPK7858 Open Mouse Integration",
+  "description": "Exposes exact multi-monitor cursor placement and focused window class over session D-Bus for Open Mouse on GNOME Wayland.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51", "52"],
+  "version": 1,
+  "url": "https://github.com/ilkay-alti/philips-SPK7858-to-mx4"
+}

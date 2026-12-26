@@ -145,6 +145,20 @@ export function SettingsDashboard() {
     }
   }
 
+  async function handleInstallGnomeExtension() {
+    setFeedback(null);
+    try {
+      const data = await invoke<ConfigStatus>("install_gnome_integration");
+      setStatus(data);
+      setFeedback({
+        kind: "ok",
+        text: TRANSLATIONS[data.config.language].gnomeExtInstalledMsg,
+      });
+    } catch (err) {
+      setFeedback({ kind: "error", text: String(err) });
+    }
+  }
+
   async function handleReload() {
     setReloading(true);
     setFeedback(null);
@@ -1159,6 +1173,43 @@ export function SettingsDashboard() {
                   />
                 </label>
               </div>
+
+              {status.gnome_integration && (
+                <div className="sm:col-span-2 rounded-md border border-zinc-800 bg-zinc-950/60 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-zinc-100">{t.gnomeExtTitle}</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            status.gnome_integration.active
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : status.gnome_integration.installed
+                                ? "bg-amber-500/15 text-amber-300"
+                                : "bg-zinc-800 text-zinc-400"
+                          }`}
+                        >
+                          {status.gnome_integration.active
+                            ? t.gnomeExtActive
+                            : status.gnome_integration.installed
+                              ? t.gnomeExtRelogin
+                              : t.gnomeExtNotInstalled}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-zinc-400">{t.gnomeExtHint}</p>
+                    </div>
+                    {!status.gnome_integration.active && (
+                      <button
+                        type="button"
+                        onClick={() => void handleInstallGnomeExtension()}
+                        className="shrink-0 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-sky-400"
+                      >
+                        {t.gnomeExtInstallBtn}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className="sm:col-span-2">
                 <label className="text-[11px] text-zinc-400">{t.deviceFilterLabel}</label>

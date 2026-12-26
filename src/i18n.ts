@@ -86,6 +86,13 @@ export interface Translations {
   autostartHint: string;
   autostartEnabledMsg: string;
   autostartDisabledMsg: string;
+  gnomeExtTitle: string;
+  gnomeExtHint: string;
+  gnomeExtActive: string;
+  gnomeExtRelogin: string;
+  gnomeExtNotInstalled: string;
+  gnomeExtInstallBtn: string;
+  gnomeExtInstalledMsg: string;
   languageLabel: string;
   languageHint: string;
   unsavedChanges: string;
@@ -188,6 +195,15 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       "Launches silently into the top bar / system tray on boot (Linux XDG Autostart & Windows Startup). Left-click the tray icon to open Settings.",
     autostartEnabledMsg: "Autostart at login enabled.",
     autostartDisabledMsg: "Autostart at login disabled.",
+    gnomeExtTitle: "GNOME Wayland Multi-Monitor & Profile Integration",
+    gnomeExtHint:
+      "Installs a tiny companion GNOME Shell extension for pixel-exact Actions Ring placement across 2–4 monitors and automatic per-app profile switching.",
+    gnomeExtActive: "Active",
+    gnomeExtRelogin: "Installed (re-login once to activate)",
+    gnomeExtNotInstalled: "Not installed",
+    gnomeExtInstallBtn: "Install & Enable Extension",
+    gnomeExtInstalledMsg:
+      "GNOME extension installed. Log out and back in once if GNOME Shell does not activate it immediately.",
     languageLabel: "Interface Language",
     languageHint: "Applies immediately to Settings, Actions Ring, and System Tray.",
     unsavedChanges: "Unsaved changes in config.json",
@@ -288,6 +304,15 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       "Açılışta pencere göstermeden üst menüde / sistem tepsisinde başlar (Linux XDG Autostart & Windows Başlangıç). İkonu sol tıklayınca Ayarlar doğrudan açılır.",
     autostartEnabledMsg: "Açılışta otomatik başlatma etkinleştirildi.",
     autostartDisabledMsg: "Açılışta otomatik başlatma kapatıldı.",
+    gnomeExtTitle: "GNOME Wayland Çoklu Monitör & Profil Entegrasyonu",
+    gnomeExtHint:
+      "2–4 monitörde sıfır kaymalı piksel hassasiyetinde Actions Ring konumlandırması ve otomatik uygulama profilleri için hafif GNOME Shell eklentisini kurar.",
+    gnomeExtActive: "Aktif",
+    gnomeExtRelogin: "Kuruldu (etkinleşmesi için oturumu 1 kez kapatıp açın)",
+    gnomeExtNotInstalled: "Kurulu değil",
+    gnomeExtInstallBtn: "Eklentiyi Kur & Etkinleştir",
+    gnomeExtInstalledMsg:
+      "GNOME eklentisi kuruldu. Hemen etkinleşmezse oturumu bir kez kapatıp açın.",
     languageLabel: "Arayüz Dili",
     languageHint: "Ayarlar, Actions Ring ve Sistem Tepsisine anında uygulanır.",
     unsavedChanges: "config.json içinde kaydedilmemiş değişiklikler var",

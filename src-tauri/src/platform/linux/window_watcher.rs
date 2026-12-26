@@ -16,6 +16,7 @@ const WATCH_POLL_INTERVAL_MS: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinuxWindowBackend {
+    GnomeOpenMouseDbus,
     GnomeFocusedWindowDbus,
     GnomeWindowCallsDbus,
     X11Xprop,
@@ -56,7 +57,9 @@ impl LinuxWindowWatcher {
             }
             LinuxSessionKind::Wayland => match self.desktop {
                 LinuxDesktop::Gnome => {
-                    if query_gnome_focused_window().is_some() {
+                    if crate::platform::linux::gnome_ext::is_active() {
+                        LinuxWindowBackend::GnomeOpenMouseDbus
+                    } else if query_gnome_focused_window().is_some() {
                         LinuxWindowBackend::GnomeFocusedWindowDbus
                     } else if query_gnome_window_calls().is_some() {
                         LinuxWindowBackend::GnomeWindowCallsDbus
@@ -167,6 +170,9 @@ impl Drop for LinuxWindowWatcher {
 
 fn query_active_window(backend: LinuxWindowBackend) -> Option<ActiveWindowInfo> {
     match backend {
+        LinuxWindowBackend::GnomeOpenMouseDbus => {
+            crate::platform::linux::gnome_ext::query_focused_window()
+        }
         LinuxWindowBackend::GnomeFocusedWindowDbus => query_gnome_focused_window(),
         LinuxWindowBackend::GnomeWindowCallsDbus => query_gnome_window_calls(),
         LinuxWindowBackend::X11Xprop => query_x11_xprop(),

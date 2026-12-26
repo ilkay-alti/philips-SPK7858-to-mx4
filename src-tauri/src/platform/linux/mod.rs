@@ -1,3 +1,4 @@
+pub mod gnome_ext;
 pub mod injector;
 pub mod interceptor;
 pub mod keymap;
