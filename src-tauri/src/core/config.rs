@@ -80,7 +80,7 @@ pub struct HapticsConfig {
     pub horizontal_wheel_ticks: bool,
     #[serde(default = "default_true")]
     pub ring_and_gesture_cues: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub visual_osd: bool,
 }
 
@@ -93,7 +93,7 @@ impl Default for HapticsConfig {
             vertical_wheel_ticks: true,
             horizontal_wheel_ticks: true,
             ring_and_gesture_cues: true,
-            visual_osd: true,
+            visual_osd: false,
         }
     }
 }

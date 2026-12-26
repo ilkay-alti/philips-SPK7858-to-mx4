@@ -88,6 +88,11 @@ pub trait InputInjector: Send + Sync {
     fn inject_wheel(&self, _delta_x: i32, _delta_y: i32) -> Result<(), PlatformError> {
         Ok(())
     }
+    /// Zero-net-displacement micro-nudge (`+1`, `-1`) used on Wayland so a newly mapped
+    /// transparent fullscreen overlay receives an immediate `wl_pointer` position event.
+    fn inject_pointer_nudge(&self) -> Result<(), PlatformError> {
+        Ok(())
+    }
 }
 
 pub trait WindowWatcher: Send {

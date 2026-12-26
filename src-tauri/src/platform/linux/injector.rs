@@ -227,6 +227,37 @@ impl InputInjector for LinuxInputInjector {
 
         vdev.emit(&events).map_err(map_uinput_error)
     }
+
+    fn inject_pointer_nudge(&self) -> Result<(), PlatformError> {
+        let mut guard = self
+            .device
+            .lock()
+            .map_err(|_| PlatformError::Backend("injector mutex poisoned".to_string()))?;
+
+        if guard.is_none() {
+            let vdev = create_virtual_injector()?;
+            *guard = Some(vdev);
+            thread::sleep(Duration::from_millis(UINPUT_REGISTER_SETTLE_MS));
+        }
+
+        let vdev = guard
+            .as_mut()
+            .expect("virtual injector device must exist after init");
+
+        // Zero net cursor displacement (+1 then -1) so Wayland immediately emits pointer coordinates.
+        vdev.emit(&[InputEvent::new(
+            EventType::RELATIVE.0,
+            RelativeAxisCode::REL_X.0,
+            1,
+        )])
+        .map_err(map_uinput_error)?;
+        vdev.emit(&[InputEvent::new(
+            EventType::RELATIVE.0,
+            RelativeAxisCode::REL_X.0,
+            -1,
+        )])
+        .map_err(map_uinput_error)
+    }
 }
 
 fn create_virtual_injector() -> Result<VirtualDevice, PlatformError> {

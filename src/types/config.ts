@@ -111,6 +111,8 @@ export type RingEventPayload =
       y: number | null;
       deadzone_px: number;
       preview: boolean;
+      pointer_driven?: boolean;
+      fullscreen_anchor?: boolean;
       language: Language;
       items: RingItem[];
     }

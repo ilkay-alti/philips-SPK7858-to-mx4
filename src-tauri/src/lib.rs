@@ -53,6 +53,8 @@ pub enum RingEventPayload {
         y: Option<i32>,
         deadzone_px: u32,
         preview: bool,
+        pointer_driven: bool,
+        fullscreen_anchor: bool,
         language: Language,
         items: Vec<RingItem>,
     },
@@ -175,19 +177,52 @@ impl AppState {
     }
 }
 
-fn show_ring_window(app: &AppHandle, x: Option<i32>, y: Option<i32>, interactive: bool) {
+fn show_ring_window(
+    app: &AppHandle,
+    x: Option<i32>,
+    y: Option<i32>,
+    interactive: bool,
+    fullscreen_overlay: bool,
+) {
     let Some(win) = app.get_webview_window(RING_WINDOW_LABEL) else {
         tracing::warn!("pre-created actions-ring window not found");
         return;
     };
 
-    if let (Some(cx), Some(cy)) = (x, y) {
-        let _ = win.set_position(PhysicalPosition::new(
-            cx - RING_WINDOW_HALF_PX,
-            cy - RING_WINDOW_HALF_PX,
-        ));
+    if fullscreen_overlay {
+        let _ = win.set_fullscreen(true);
     } else {
-        let _ = win.center();
+        let _ = win.set_fullscreen(false);
+        let resolved = x.zip(y).or_else(|| {
+            app.cursor_position()
+                .ok()
+                .map(|p| (p.x.round() as i32, p.y.round() as i32))
+        });
+        if let Some((cx, cy)) = resolved {
+            let mut tx = cx - RING_WINDOW_HALF_PX;
+            let mut ty = cy - RING_WINDOW_HALF_PX;
+            // Keep the 360x360 overlay inside monitor bounds so slices never clip off screen edges.
+            if let Ok(monitors) = win.available_monitors() {
+                if let Some(mon) = monitors.into_iter().find(|m| {
+                    let pos = m.position();
+                    let sz = m.size();
+                    cx >= pos.x
+                        && cx < pos.x + sz.width as i32
+                        && cy >= pos.y
+                        && cy < pos.y + sz.height as i32
+                }) {
+                    let pos = mon.position();
+                    let sz = mon.size();
+                    let max_x = pos.x + (sz.width as i32).saturating_sub(RING_WINDOW_HALF_PX * 2);
+                    let max_y = pos.y + (sz.height as i32).saturating_sub(RING_WINDOW_HALF_PX * 2);
+                    tx = tx.clamp(pos.x, max_x.max(pos.x));
+                    ty = ty.clamp(pos.y, max_y.max(pos.y));
+                }
+            }
+            let _ = win.set_position(PhysicalPosition::new(tx, ty));
+        } else {
+            let _ = win.center();
+        }
     }
 
     // Call `show()` BEFORE `set_ignore_cursor_events()`: on Linux GTK3/Wayland,
@@ -229,22 +264,46 @@ impl EngineObserver for TauriEngineObserver {
                 let _ = self
                     .app
                     .emit_to(RING_WINDOW_LABEL, "ring://command", payload);
-                show_ring_window(&self.app, x, y, false);
+                show_ring_window(&self.app, x, y, false, false);
             }
-            RingUiCommand::Show { x, y, items } => {
+            RingUiCommand::Show {
+                x,
+                y,
+                toggle_mode,
+                items,
+            } => {
                 let current_cfg = self.config_manager.current();
+                let supports_global = self.app.state::<AppState>().env_info.supports_global_cursor;
+                // On Wayland, regular xdg_toplevel windows ignore set_position(), so we map a
+                // transparent fullscreen surface and anchor the SVG directly at the live cursor.
+                let fullscreen_anchor = !supports_global;
+                let pointer_driven = toggle_mode;
+                let interactive = toggle_mode || fullscreen_anchor;
                 let payload = RingEventPayload::Show {
                     x,
                     y,
                     deadzone_px: current_cfg.ring_deadzone_px,
                     preview: false,
+                    pointer_driven,
+                    fullscreen_anchor,
                     language: current_cfg.language,
                     items,
                 };
                 let _ = self
                     .app
                     .emit_to(RING_WINDOW_LABEL, "ring://command", payload);
-                show_ring_window(&self.app, x, y, false);
+                show_ring_window(&self.app, x, y, interactive, fullscreen_anchor);
+                if fullscreen_anchor {
+                    let app_clone = self.app.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                        if let Ok(guard) = app_clone.state::<AppState>().engine.lock() {
+                            if let Some(rt) = guard.as_ref() {
+                                rt.nudge_pointer();
+                            }
+                        }
+                    });
+                }
             }
             RingUiCommand::Highlight { index, dx, dy } => {
                 let payload = RingEventPayload::Highlight { index, dx, dy };
@@ -265,7 +324,7 @@ impl EngineObserver for TauriEngineObserver {
                 let _ = self
                     .app
                     .emit_to(RING_WINDOW_LABEL, "ring://command", payload);
-                show_ring_window(&self.app, None, None, false);
+                show_ring_window(&self.app, None, None, false, false);
             }
             RingUiCommand::Hide => {
                 let _ =
@@ -370,6 +429,15 @@ fn test_haptic_sound(theme: HapticTheme, volume: f32, state: State<'_, AppState>
 }
 
 #[tauri::command]
+fn set_ring_hover_slice(index: Option<usize>, state: State<'_, AppState>) {
+    if let Ok(guard) = state.engine.lock() {
+        if let Some(rt) = guard.as_ref() {
+            rt.set_ring_hover_slice(index);
+        }
+    }
+}
+
+#[tauri::command]
 fn preview_actions_ring(open: bool, state: State<'_, AppState>, app: AppHandle) {
     if open {
         let cfg = state.config_manager.current();
@@ -378,11 +446,13 @@ fn preview_actions_ring(open: bool, state: State<'_, AppState>, app: AppHandle) 
             y: None,
             deadzone_px: cfg.ring_deadzone_px,
             preview: true,
+            pointer_driven: true,
+            fullscreen_anchor: false,
             language: cfg.language,
             items: cfg.actions_ring,
         };
         let _ = app.emit_to(RING_WINDOW_LABEL, "ring://command", payload);
-        show_ring_window(&app, None, None, true);
+        show_ring_window(&app, None, None, true, false);
     } else {
         let _ = app.emit_to(RING_WINDOW_LABEL, "ring://command", RingEventPayload::Hide);
         hide_ring_window(&app);
@@ -534,6 +604,7 @@ pub fn run() {
             set_autostart,
             set_paused,
             test_haptic_sound,
+            set_ring_hover_slice,
             preview_actions_ring
         ])
         .build(tauri::generate_context!())

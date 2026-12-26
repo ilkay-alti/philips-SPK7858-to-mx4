@@ -52,6 +52,7 @@ pub enum RingUiCommand {
     Show {
         x: Option<i32>,
         y: Option<i32>,
+        toggle_mode: bool,
         items: Vec<RingItem>,
     },
     Highlight {
@@ -157,6 +158,7 @@ enum InteractionState {
         button: MouseButton,
         toggle_mode: bool,
         ignore_initial_release: bool,
+        pointer_override: bool,
         tracker: GestureTracker,
         active_slice: Option<usize>,
         last_emitted_vec: (f64, f64),
@@ -234,6 +236,27 @@ impl CoreEngine {
             }
             InteractionState::HoldFired { button } => EngineMode::HoldFired { button: *button },
         }
+    }
+
+    pub fn set_ring_hover_slice(&mut self, index: Option<usize>) -> Vec<WorkerCommand> {
+        let haptics_enabled =
+            self.config.haptics.enabled && self.config.haptics.ring_and_gesture_cues;
+        if let InteractionState::RingActive {
+            active_slice,
+            pointer_override,
+            items,
+            ..
+        } = &mut self.state
+        {
+            let bounded = index.filter(|&i| i < items.len());
+            *pointer_override = true;
+            let changed = *active_slice != bounded;
+            *active_slice = bounded;
+            if changed && bounded.is_some() && haptics_enabled {
+                return vec![WorkerCommand::Haptic(HapticCue::RingSliceHover)];
+            }
+        }
+        Vec::new()
     }
 
     pub fn set_paused(&mut self, paused: bool) -> Vec<WorkerCommand> {
@@ -553,6 +576,7 @@ impl CoreEngine {
         let show_cmd = WorkerCommand::Ring(RingUiCommand::Show {
             x: origin_cursor.map(|c| c.x),
             y: origin_cursor.map(|c| c.y),
+            toggle_mode,
             items: items.clone(),
         });
 
@@ -560,6 +584,7 @@ impl CoreEngine {
             button,
             toggle_mode,
             ignore_initial_release,
+            pointer_override: false,
             tracker,
             active_slice,
             last_emitted_vec: (dx, dy),
@@ -928,12 +953,25 @@ impl CoreEngine {
                 (InterceptDecision::Swallow, Vec::new())
             }
             InteractionState::RingActive {
+                toggle_mode,
+                pointer_override,
                 tracker,
                 active_slice,
                 last_emitted_vec,
                 items,
                 ..
             } => {
+                // In single-click toggle mode, pass mouse motion straight through so the OS
+                // cursor moves at the mouse's exact native hardware DPI & sensitivity.
+                let decision = if *toggle_mode {
+                    InterceptDecision::PassThrough
+                } else {
+                    InterceptDecision::Swallow
+                };
+                if *pointer_override {
+                    return (decision, Vec::new());
+                }
+
                 tracker.push_delta(dx, dy);
                 let next_slice = tracker.resolve_ring_slice(deadzone_px, items.len());
                 let (vx, vy) = tracker.vector();
@@ -952,7 +990,7 @@ impl CoreEngine {
                         cmds.push(WorkerCommand::Haptic(HapticCue::RingSliceHover));
                     }
                 }
-                (InterceptDecision::Swallow, cmds)
+                (decision, cmds)
             }
         }
     }
@@ -1096,17 +1134,11 @@ impl CoreEngine {
             let just_engaged = !self.smart_shift.free_spin_active;
             self.smart_shift.free_spin_active = true;
 
-            if just_engaged {
-                if self.config.haptics.enabled && self.config.haptics.vertical_wheel_ticks {
-                    cmds.push(WorkerCommand::Haptic(HapticCue::FreeSpinEngage));
-                }
-                self.push_osd(
-                    &mut cmds,
-                    now,
-                    "bolt",
-                    "SmartShift".to_string(),
-                    Some("Free-Spin".to_string()),
-                );
+            if just_engaged
+                && self.config.haptics.enabled
+                && self.config.haptics.vertical_wheel_ticks
+            {
+                cmds.push(WorkerCommand::Haptic(HapticCue::FreeSpinEngage));
             }
 
             let max_extra = ss_cfg.max_multiplier.saturating_sub(1) as i32;
@@ -1179,6 +1211,8 @@ fn gesture_label(dir: GestureDirection) -> &'static str {
 pub enum RuntimeControl {
     ReloadConfig(AppConfig),
     SetPaused(bool),
+    SetRingHoverSlice(Option<usize>),
+    PointerNudge,
     Shutdown,
 }
 
@@ -1329,6 +1363,20 @@ impl EngineRuntime {
                                         dispatch(cmd, &haptics_cfg);
                                     }
                                 }
+                                Ok(RuntimeControl::SetRingHoverSlice(idx)) => {
+                                    let cmds = engine_for_worker
+                                        .lock()
+                                        .map(|mut g| g.set_ring_hover_slice(idx))
+                                        .unwrap_or_default();
+                                    for cmd in cmds {
+                                        dispatch(cmd, &haptics_cfg);
+                                    }
+                                }
+                                Ok(RuntimeControl::PointerNudge) => {
+                                    if let Err(err) = injector.inject_pointer_nudge() {
+                                        tracing::debug!(%err, "pointer nudge skipped");
+                                    }
+                                }
                                 Ok(RuntimeControl::Shutdown) | Err(_) => break,
                             }
                         }
@@ -1360,6 +1408,16 @@ impl EngineRuntime {
 
     pub fn set_paused(&self, paused: bool) {
         let _ = self.control_tx.send(RuntimeControl::SetPaused(paused));
+    }
+
+    pub fn set_ring_hover_slice(&self, index: Option<usize>) {
+        let _ = self
+            .control_tx
+            .try_send(RuntimeControl::SetRingHoverSlice(index));
+    }
+
+    pub fn nudge_pointer(&self) {
+        let _ = self.control_tx.try_send(RuntimeControl::PointerNudge);
     }
 
     pub fn stop(&mut self) {
@@ -1734,7 +1792,7 @@ mod tests {
         assert_eq!(d_up, InterceptDecision::Swallow);
         assert!(c_up.is_empty());
 
-        // Move right -> highlights slice 1 (Paste / Ctrl+V).
+        // Move right -> passes movement through at native mouse DPI and highlights slice 1 (Paste / Ctrl+V).
         let (d_mv, c_mv) = engine.handle_input(
             RawInputEvent::Move {
                 dx: 60,
@@ -1743,7 +1801,7 @@ mod tests {
             },
             t0 + Duration::from_millis(100),
         );
-        assert_eq!(d_mv, InterceptDecision::Swallow);
+        assert_eq!(d_mv, InterceptDecision::PassThrough);
         assert!(matches!(
             c_mv.as_slice(),
             [WorkerCommand::Ring(RingUiCommand::Highlight {
@@ -1752,7 +1810,10 @@ mod tests {
             })]
         ));
 
-        // Left click confirms slice, hides Ring, executes Ctrl+V, and swallows Left release.
+        // Pointer-driven UI hover sync can override active slice directly (e.g. slice 2 = PrintScreen).
+        assert!(engine.set_ring_hover_slice(Some(2)).is_empty());
+
+        // Left click confirms pointer-selected slice, hides Ring, executes PrintScreen, and swallows Left release.
         let (d_confirm, c_confirm) = engine.handle_input(
             RawInputEvent::Button {
                 button: MouseButton::Left,
@@ -1766,8 +1827,8 @@ mod tests {
             vec![
                 WorkerCommand::Ring(RingUiCommand::Hide),
                 WorkerCommand::Execute(Action::KeyCombo(KeyCombo {
-                    modifiers: vec![Modifier::Ctrl],
-                    key: KeyCode::Char('V'),
+                    modifiers: vec![],
+                    key: KeyCode::PrintScreen,
                 })),
             ]
         );
@@ -2266,16 +2327,38 @@ mod tests {
 
     #[test]
     fn haptics_and_osd_emit_cues_and_osd_auto_hides_cleanly() {
-        let mut engine = CoreEngine::new(AppConfig::default_spk7858());
+        let mut cfg = AppConfig::default_spk7858();
+        cfg.haptics.visual_osd = true;
+        let mut engine = CoreEngine::new(cfg);
         let t0 = Instant::now();
 
-        // Gesture emits Execute + GestureConfirm haptic + OSD + TimerArmed.
+        // Fast vertical scroll (SmartShift Free-Spin) must NEVER emit an on-screen OSD popup.
+        let mut scroll_t = t0;
+        for _ in 0..5 {
+            scroll_t += Duration::from_millis(25);
+            let (_, scmds) = engine.handle_input(
+                RawInputEvent::Wheel {
+                    delta_x: 0,
+                    delta_y: -1,
+                },
+                scroll_t,
+            );
+            assert!(
+                !scmds
+                    .iter()
+                    .any(|c| matches!(c, WorkerCommand::Ring(RingUiCommand::Osd { .. }))),
+                "scrolling must never pop up an OSD label"
+            );
+        }
+
+        // Gesture emits Execute + GestureConfirm haptic + OSD + TimerArmed when visual_osd is enabled.
+        let t_g = scroll_t + Duration::from_millis(300);
         engine.handle_input(
             RawInputEvent::Button {
                 button: MouseButton::SideBack,
                 pressed: true,
             },
-            t0,
+            t_g,
         );
         engine.handle_input(
             RawInputEvent::Move {
@@ -2283,14 +2366,14 @@ mod tests {
                 dy: -50,
                 cursor: None,
             },
-            t0 + Duration::from_millis(10),
+            t_g + Duration::from_millis(10),
         );
         let (_, c_gest) = engine.handle_input(
             RawInputEvent::Button {
                 button: MouseButton::SideBack,
                 pressed: false,
             },
-            t0 + Duration::from_millis(30),
+            t_g + Duration::from_millis(30),
         );
         assert!(c_gest
             .iter()
@@ -2301,7 +2384,7 @@ mod tests {
         assert!(engine.next_timer_deadline().is_some());
 
         // After 450ms OSD auto-hides and timer disarms back to None (0 Hz idle).
-        let c_hide = engine.poll_timers(t0 + Duration::from_millis(500));
+        let c_hide = engine.poll_timers(t_g + Duration::from_millis(500));
         assert_eq!(c_hide, vec![WorkerCommand::Ring(RingUiCommand::Hide)]);
         assert!(engine.next_timer_deadline().is_none());
     }

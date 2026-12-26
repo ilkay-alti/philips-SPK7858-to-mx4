@@ -334,9 +334,19 @@ impl Drop for GrabbedDevice {
 }
 
 fn create_passthrough_virtual_mouse(source: &Device) -> Result<VirtualDevice, PlatformError> {
+    // Mirror the physical device's InputId (bus/VID/PID/version) and properties so udev/libinput
+    // applies the exact same MOUSE_DPI and pointer acceleration curve as the hardware mouse.
     let mut builder = VirtualDevice::builder()
         .map_err(map_uinput_io_error)?
-        .name(PASSTHROUGH_DEVICE_NAME);
+        .name(PASSTHROUGH_DEVICE_NAME)
+        .input_id(source.input_id());
+
+    let props = source.properties();
+    if props.iter().next().is_some() {
+        builder = builder
+            .with_properties(props)
+            .map_err(map_uinput_io_error)?;
+    }
 
     if let Some(keys) = source.supported_keys() {
         let mut key_set = AttributeSet::<EvKey>::new();

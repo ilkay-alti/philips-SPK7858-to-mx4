@@ -219,7 +219,7 @@ impl EngineObserver for CliEngineObserver {
             } => {
                 println!("[HOLD] PROGRESS {elapsed_ms}/{total_ms}ms");
             }
-            RingUiCommand::Show { x, y, items } => {
+            RingUiCommand::Show { x, y, items, .. } => {
                 println!("[RING] SHOW pos=({x:?}, {y:?}) slices={}", items.len());
             }
             RingUiCommand::Highlight { index, dx, dy } => {
