@@ -42,9 +42,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "publisher": "ilkay Altınışık",
+    "publisher": "ilkay Altinisik",
     "homepage": "https://github.com/ilkay-alti/philips-SPK7858-to-mx4",
-    "copyright": "Copyright (c) 2026 ilkay Altınışık",
+    "copyright": "Copyright (c) 2026 ilkay Altinisik",
     "license": "MIT",
     "licenseFile": "../LICENSE",
     "category": "Utility",
