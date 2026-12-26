@@ -83,18 +83,66 @@ pub fn is_active() -> bool {
 }
 
 fn is_enabled_via_cli() -> bool {
-    let Ok(out) = Command::new("gnome-extensions")
+    if let Ok(out) = Command::new("gnome-extensions")
         .args(["list", "--enabled"])
         .output()
-    else {
-        return false;
-    };
-    if !out.status.success() {
-        return false;
+    {
+        if out.status.success()
+            && String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .any(|line| line.trim() == EXTENSION_UUID)
+        {
+            return true;
+        }
     }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .any(|line| line.trim() == EXTENSION_UUID)
+    if let Ok(out) = Command::new("gsettings")
+        .args(["get", "org.gnome.shell", "enabled-extensions"])
+        .output()
+    {
+        if out.status.success() {
+            return String::from_utf8_lossy(&out.stdout).contains(EXTENSION_UUID);
+        }
+    }
+    false
+}
+
+/// Appends `uuid` to a GVariant `gsettings` string array (e.g. `@as []` or `['foo']`),
+/// preserving existing entries and avoiding duplicates.
+pub fn append_gsettings_extension(current: &str, uuid: &str) -> String {
+    let trimmed = current.trim();
+    let mut items: Vec<String> = Vec::new();
+    if let Some(inner) = trimmed
+        .strip_prefix("@as ")
+        .unwrap_or(trimmed)
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        for token in inner.split(',') {
+            let cleaned = token.trim().trim_matches('\'').trim_matches('"');
+            if !cleaned.is_empty() && !items.iter().any(|x| x == cleaned) {
+                items.push(cleaned.to_string());
+            }
+        }
+    }
+    if !items.iter().any(|x| x == uuid) {
+        items.push(uuid.to_string());
+    }
+    let quoted: Vec<String> = items.into_iter().map(|u| format!("'{u}'")).collect();
+    format!("[{}]", quoted.join(", "))
+}
+
+fn pre_enable_in_gsettings(uuid: &str) {
+    let current = Command::new("gsettings")
+        .args(["get", "org.gnome.shell", "enabled-extensions"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_else(|| "@as []".to_string());
+    let next = append_gsettings_extension(&current, uuid);
+    let _ = Command::new("gsettings")
+        .args(["set", "org.gnome.shell", "enabled-extensions", &next])
+        .output();
 }
 
 pub fn status() -> GnomeIntegrationStatus {
@@ -110,8 +158,9 @@ pub fn status() -> GnomeIntegrationStatus {
     }
 }
 
-/// Installs the embedded GNOME Shell extension into `~/.local/share/gnome-shell/extensions/`
-/// and enables it via `gnome-extensions enable`.
+/// Installs the embedded GNOME Shell extension into `~/.local/share/gnome-shell/extensions/`,
+/// enables it via `gnome-extensions enable`, and pre-registers its UUID in `gsettings` so
+/// GNOME Wayland automatically activates it on the very next session login.
 pub fn install_and_enable() -> Result<GnomeIntegrationStatus, PlatformError> {
     let dir = extension_dir()?;
     install_files_into(&dir)?;
@@ -119,6 +168,7 @@ pub fn install_and_enable() -> Result<GnomeIntegrationStatus, PlatformError> {
     let _ = Command::new("gnome-extensions")
         .args(["enable", EXTENSION_UUID])
         .output();
+    pre_enable_in_gsettings(EXTENSION_UUID);
 
     Ok(status())
 }
@@ -300,6 +350,25 @@ mod tests {
         assert_eq!(win.title.as_deref(), Some("engine.rs — ilkay's workspace"));
 
         assert!(parse_focused_window_output("('', '')").is_none());
+    }
+
+    #[test]
+    fn appends_uuid_into_gsettings_extension_array_without_duplicates() {
+        assert_eq!(
+            append_gsettings_extension("@as []\n", EXTENSION_UUID),
+            "['openmouse-integration@openmouse.dev']"
+        );
+        assert_eq!(
+            append_gsettings_extension(
+                "['appindicatorsupport@rgcjonas.gmail.com']\n",
+                EXTENSION_UUID
+            ),
+            "['appindicatorsupport@rgcjonas.gmail.com', 'openmouse-integration@openmouse.dev']"
+        );
+        assert_eq!(
+            append_gsettings_extension("['openmouse-integration@openmouse.dev']", EXTENSION_UUID),
+            "['openmouse-integration@openmouse.dev']"
+        );
     }
 
     #[test]
