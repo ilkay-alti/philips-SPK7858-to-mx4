@@ -1,6 +1,6 @@
 # Maintainer: ilkay Altınışık <ilkayalti@hotmail.com>
 pkgname=philips-spk7858-open-mouse
-pkgver=1.2.0
+pkgver=1.2.1
 pkgrel=1
 pkgdesc="MX Master 4-class remapper, 4-way gestures, SmartShift, haptics & Actions Ring for Philips SPK7858"
 arch=('x86_64')

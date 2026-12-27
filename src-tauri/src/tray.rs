@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use tauri::{
     image::Image,
     menu::{MenuBuilder, MenuItem},
@@ -7,6 +9,105 @@ use tauri::{
 
 use crate::core::config::Language;
 use crate::AppState;
+
+/// Visual status LED rendered on the System Tray icon and native GNOME top bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayLedState {
+    Active,
+    Warning,
+    Error,
+}
+
+impl TrayLedState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+
+    fn rgb(self) -> (f32, f32, f32) {
+        match self {
+            Self::Active => (34.0, 197.0, 94.0),   // #22c55e
+            Self::Warning => (245.0, 158.0, 11.0), // #f59e0b
+            Self::Error => (239.0, 68.0, 68.0),    // #ef4444
+        }
+    }
+}
+
+/// Composites an anti-aliased 3-state status LED dot (with dark contrast halo & subtle highlight)
+/// onto the bottom-right corner of an RGBA tray icon buffer.
+pub fn render_led_icon(base_rgba: &[u8], width: u32, height: u32, state: TrayLedState) -> Vec<u8> {
+    let mut out = base_rgba.to_vec();
+    if width == 0 || height == 0 || out.len() < (width as usize * height as usize * 4) {
+        return out;
+    }
+
+    let w = width as f32;
+    let h = height as f32;
+    let cx = w * 0.78;
+    let cy = h * 0.78;
+    let halo_r = (w.min(h) * 0.22).max(3.0);
+    let led_r = (w.min(h) * 0.16).max(2.0);
+    let (lr, lg, lb) = state.rgb();
+
+    let blend = |dst: &mut [u8], sr: f32, sg: f32, sb: f32, sa: f32| {
+        let sa = sa.clamp(0.0, 1.0);
+        if sa <= 0.0 {
+            return;
+        }
+        let dr = dst[0] as f32;
+        let dg = dst[1] as f32;
+        let db = dst[2] as f32;
+        let da = dst[3] as f32 / 255.0;
+        let out_a = sa + da * (1.0 - sa);
+        if out_a <= 0.0 {
+            return;
+        }
+        dst[0] = ((sr * sa + dr * da * (1.0 - sa)) / out_a)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        dst[1] = ((sg * sa + dg * da * (1.0 - sa)) / out_a)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        dst[2] = ((sb * sa + db * da * (1.0 - sa)) / out_a)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    };
+
+    for y in 0..height {
+        for x in 0..width {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let dist = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+            if dist > halo_r + 1.0 {
+                continue;
+            }
+            let idx = ((y * width + x) * 4) as usize;
+
+            let halo_a = (halo_r + 0.5 - dist).clamp(0.0, 1.0);
+            if halo_a > 0.0 {
+                blend(&mut out[idx..idx + 4], 15.0, 18.0, 24.0, halo_a * 0.92);
+            }
+
+            let led_a = (led_r + 0.5 - dist).clamp(0.0, 1.0);
+            if led_a > 0.0 {
+                let hx = cx - led_r * 0.30;
+                let hy = cy - led_r * 0.30;
+                let hdist = ((px - hx).powi(2) + (py - hy).powi(2)).sqrt();
+                let spec = (1.0 - (hdist / (led_r * 0.75))).clamp(0.0, 1.0) * 0.42;
+                let sr = lr + (255.0 - lr) * spec;
+                let sg = lg + (255.0 - lg) * spec;
+                let sb = lb + (255.0 - lb) * spec;
+                blend(&mut out[idx..idx + 4], sr, sg, sb, led_a);
+            }
+        }
+    }
+
+    out
+}
 
 /// Shows, unminimizes, and focuses the main Settings window.
 pub fn show_settings_window(app_handle: &AppHandle) {
@@ -21,6 +122,8 @@ struct TrayLabels {
     profile_prefix: &'static str,
     active: &'static str,
     paused: &'static str,
+    reconnecting: &'static str,
+    error: &'static str,
     pause_action: &'static str,
     resume_action: &'static str,
     haptics_on: &'static str,
@@ -39,6 +142,8 @@ fn labels_for(lang: Language) -> TrayLabels {
             profile_prefix: "Profile",
             active: "Active",
             paused: "Paused",
+            reconnecting: "Reconnecting…",
+            error: "Error",
             pause_action: "Pause Remapping",
             resume_action: "Resume Remapping",
             haptics_on: "Haptic Audio: On",
@@ -54,6 +159,8 @@ fn labels_for(lang: Language) -> TrayLabels {
             profile_prefix: "Profil",
             active: "Aktif",
             paused: "Duraklatıldı",
+            reconnecting: "Yeniden bağlanıyor…",
+            error: "Hata",
             pause_action: "Remapping'i Duraklat",
             resume_action: "Remapping'i Devam Ettir",
             haptics_on: "Haptik Ses: Açık",
@@ -68,8 +175,30 @@ fn labels_for(lang: Language) -> TrayLabels {
     }
 }
 
+pub fn resolve_status_led(
+    paused: bool,
+    device_connected: bool,
+    has_error: bool,
+    lang: Language,
+) -> (TrayLedState, &'static str) {
+    let l = labels_for(lang);
+    if has_error {
+        (TrayLedState::Error, l.error)
+    } else if !device_connected {
+        (TrayLedState::Warning, l.reconnecting)
+    } else if paused {
+        (TrayLedState::Warning, l.paused)
+    } else {
+        (TrayLedState::Active, l.active)
+    }
+}
+
 pub struct TrayController {
     tray: TrayIcon<Wry>,
+    icon_active: Image<'static>,
+    icon_warning: Image<'static>,
+    icon_error: Image<'static>,
+    last_led: Mutex<TrayLedState>,
     profile_item: MenuItem<Wry>,
     show_item: MenuItem<Wry>,
     pause_item: MenuItem<Wry>,
@@ -81,16 +210,20 @@ pub struct TrayController {
 }
 
 impl TrayController {
+    #[allow(clippy::too_many_arguments)]
     pub fn update_status(
         &self,
         profile: &str,
         paused: bool,
+        device_connected: bool,
+        has_error: bool,
         haptics_enabled: bool,
         autostart_enabled: bool,
         lang: Language,
-    ) {
+    ) -> (TrayLedState, String) {
         let l = labels_for(lang);
-        let state_label = if paused { l.paused } else { l.active };
+        let (led, state_label) = resolve_status_led(paused, device_connected, has_error, lang);
+        let tooltip = format!("Philips SPK7858 Open Mouse — {profile} ({state_label})");
 
         let _ = self
             .profile_item
@@ -114,9 +247,21 @@ impl TrayController {
         let _ = self.reload_item.set_text(l.reload_config);
         let _ = self.lang_item.set_text(l.switch_language);
         let _ = self.quit_item.set_text(l.quit);
-        let _ = self.tray.set_tooltip(Some(format!(
-            "Philips SPK7858 Open Mouse — {profile} ({state_label})"
-        )));
+        let _ = self.tray.set_tooltip(Some(tooltip.clone()));
+
+        if let Ok(mut prev) = self.last_led.lock() {
+            if *prev != led {
+                let icon = match led {
+                    TrayLedState::Active => &self.icon_active,
+                    TrayLedState::Warning => &self.icon_warning,
+                    TrayLedState::Error => &self.icon_error,
+                };
+                let _ = self.tray.set_icon(Some(icon.clone()));
+                *prev = led;
+            }
+        }
+
+        (led, tooltip)
     }
 }
 
@@ -182,10 +327,16 @@ pub fn setup_tray(
         .item(&quit_item)
         .build()?;
 
-    let icon = Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
+    let base_icon = Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
+    let w = base_icon.width();
+    let h = base_icon.height();
+    let rgba = base_icon.rgba();
+    let icon_active = Image::new_owned(render_led_icon(rgba, w, h, TrayLedState::Active), w, h);
+    let icon_warning = Image::new_owned(render_led_icon(rgba, w, h, TrayLedState::Warning), w, h);
+    let icon_error = Image::new_owned(render_led_icon(rgba, w, h, TrayLedState::Error), w, h);
 
     let build_result = TrayIconBuilder::with_id("main-tray")
-        .icon(icon)
+        .icon(icon_active.clone())
         .tooltip(format!(
             "Philips SPK7858 Open Mouse — Default ({})",
             l.active
@@ -279,6 +430,10 @@ pub fn setup_tray(
     match build_result {
         Ok(tray) => Ok(Some(TrayController {
             tray,
+            icon_active,
+            icon_warning,
+            icon_error,
+            last_led: Mutex::new(TrayLedState::Active),
             profile_item,
             show_item,
             pause_item,
@@ -311,6 +466,8 @@ mod tests {
             en.profile_prefix,
             en.active,
             en.paused,
+            en.reconnecting,
+            en.error,
             en.pause_action,
             en.resume_action,
             en.haptics_on,
@@ -324,6 +481,8 @@ mod tests {
             tr.profile_prefix,
             tr.active,
             tr.paused,
+            tr.reconnecting,
+            tr.error,
             tr.pause_action,
             tr.resume_action,
             tr.haptics_on,
@@ -343,5 +502,46 @@ mod tests {
         assert_ne!(en.haptics_on, tr.haptics_on);
         assert_ne!(en.autostart_on, tr.autostart_on);
         assert_ne!(en.switch_language, tr.switch_language);
+        assert_ne!(en.reconnecting, tr.reconnecting);
+        assert_ne!(en.error, tr.error);
+    }
+
+    #[test]
+    fn render_led_icon_draws_distinct_status_colors() {
+        let size = 32u32;
+        let base = vec![0u8; (size * size * 4) as usize];
+        let active = render_led_icon(&base, size, size, TrayLedState::Active);
+        let warning = render_led_icon(&base, size, size, TrayLedState::Warning);
+        let error = render_led_icon(&base, size, size, TrayLedState::Error);
+
+        assert_eq!(active.len(), base.len());
+        assert_eq!(warning.len(), base.len());
+        assert_eq!(error.len(), base.len());
+
+        let idx = ((25 * size + 25) * 4) as usize;
+        assert!(active[idx + 3] > 200);
+        assert!(active[idx + 1] > active[idx] && active[idx + 1] > active[idx + 2]);
+        assert!(warning[idx] > warning[idx + 2] && warning[idx + 1] > warning[idx + 2]);
+        assert!(error[idx] > error[idx + 1] && error[idx] > error[idx + 2]);
+    }
+
+    #[test]
+    fn resolve_status_led_prioritizes_error_then_reconnecting_then_paused() {
+        assert_eq!(
+            resolve_status_led(false, true, false, Language::Tr).0,
+            TrayLedState::Active
+        );
+        assert_eq!(
+            resolve_status_led(true, true, false, Language::Tr).0,
+            TrayLedState::Warning
+        );
+        assert_eq!(
+            resolve_status_led(false, false, false, Language::En),
+            (TrayLedState::Warning, "Reconnecting…")
+        );
+        assert_eq!(
+            resolve_status_led(true, false, true, Language::En),
+            (TrayLedState::Error, "Error")
+        );
     }
 }

@@ -62,6 +62,68 @@ fn install_files_into(ext_dir: &Path) -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// Updates already-installed companion extension files on disk when upgrading the app binary.
+pub fn sync_installed_files() {
+    let Ok(dir) = extension_dir() else {
+        return;
+    };
+    if !dir.is_dir() {
+        return;
+    }
+    let meta_path = dir.join("metadata.json");
+    let js_path = dir.join("extension.js");
+    if fs::read_to_string(&meta_path).ok().as_deref() != Some(METADATA_JSON) {
+        let _ = fs::write(&meta_path, METADATA_JSON);
+    }
+    if fs::read_to_string(&js_path).ok().as_deref() != Some(EXTENSION_JS) {
+        let _ = fs::write(&js_path, EXTENSION_JS);
+    }
+}
+
+/// Pushes the live 3-state LED indicator status to the companion GNOME Shell extension (non-blocking).
+pub fn set_panel_status(state: &str, tooltip: &str, exec_path: &str) {
+    let state = state.to_string();
+    let tooltip = tooltip.to_string();
+    let exec_path = exec_path.to_string();
+    std::thread::spawn(move || {
+        let _ = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                DBUS_DEST,
+                "--object-path",
+                DBUS_PATH,
+                "--method",
+                &format!("{DBUS_IFACE}.SetStatus"),
+                "--timeout",
+                "1",
+                &state,
+                &tooltip,
+                &exec_path,
+            ])
+            .output();
+    });
+}
+
+/// Hides the native GNOME Shell LED indicator cleanly on daemon exit.
+pub fn clear_panel_status() {
+    let _ = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            DBUS_DEST,
+            "--object-path",
+            DBUS_PATH,
+            "--method",
+            &format!("{DBUS_IFACE}.ClearStatus"),
+            "--timeout",
+            "1",
+        ])
+        .output();
+}
+
 /// Checks if the companion GNOME Shell extension is actively answering on session D-Bus.
 pub fn is_active() -> bool {
     Command::new("gdbus")
@@ -378,6 +440,11 @@ mod tests {
         assert!(EXTENSION_JS.contains("GetPointerAndWorkArea"));
         assert!(EXTENSION_JS.contains("PlaceWindow"));
         assert!(EXTENSION_JS.contains("GetFocusedWindow"));
+        assert!(EXTENSION_JS.contains("SetStatus"));
+        assert!(EXTENSION_JS.contains("ClearStatus"));
+        assert!(EXTENSION_JS.contains("StatusNotifierWatcher"));
+        assert!(EXTENSION_JS.contains("PanelMenu"));
+        assert!(EXTENSION_JS.contains("input-mouse-symbolic"));
 
         let tmp = std::env::temp_dir().join(format!(
             "openmouse-gnome-ext-test-{}-{}",

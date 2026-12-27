@@ -77,8 +77,10 @@ pub struct RuntimeEnvInfo {
 }
 
 pub type InputCallback = Arc<dyn Fn(RawInputEvent) -> InterceptDecision + Send + Sync>;
+pub type ConnectionCallback = Arc<dyn Fn(bool) + Send + Sync>;
 
 pub trait InputInterceptor: Send {
+    fn set_connection_callback(&mut self, _cb: ConnectionCallback) {}
     fn start(&mut self, device_filter: &str, callback: InputCallback) -> Result<(), PlatformError>;
     fn stop(&mut self) -> Result<(), PlatformError>;
 }

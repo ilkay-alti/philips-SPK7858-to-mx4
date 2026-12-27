@@ -1219,6 +1219,7 @@ pub enum RuntimeControl {
 pub trait EngineObserver: Send + Sync + 'static {
     fn on_ring_command(&self, cmd: RingUiCommand);
     fn on_profile_changed(&self, profile_name: &str);
+    fn on_device_connected(&self, _connected: bool) {}
     fn on_action_executed(&self, _action: &Action) {}
 }
 
@@ -1272,6 +1273,11 @@ impl EngineRuntime {
             }
             decision
         });
+
+        let observer_conn = Arc::clone(&observer);
+        interceptor.set_connection_callback(Arc::new(move |connected| {
+            observer_conn.on_device_connected(connected);
+        }));
 
         interceptor.start(&device_filter, callback)?;
 

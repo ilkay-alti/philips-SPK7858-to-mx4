@@ -91,10 +91,13 @@ pub struct AppState {
     pub env_info: RuntimeEnvInfo,
     pub active_profile: Arc<RwLock<String>>,
     pub paused: Arc<AtomicBool>,
+    pub device_connected: Arc<AtomicBool>,
     pub engine_error: Mutex<Option<String>>,
     pub engine: Mutex<Option<EngineRuntime>>,
     pub tray: Mutex<Option<TrayController>>,
     pub preview_audio: HapticAudioPlayer,
+    #[cfg(target_os = "linux")]
+    last_gnome_panel_status: Mutex<Option<(String, String)>>,
     _watcher: Mutex<Option<ConfigWatcherHandle>>,
 }
 
@@ -117,19 +120,64 @@ impl AppState {
     pub fn sync_tray(&self) {
         let profile = self.current_profile_name();
         let paused = self.is_paused();
+        let device_connected = self.device_connected.load(Ordering::Acquire);
+        let has_error = self.engine_error.lock().ok().is_some_and(|g| g.is_some());
         let cfg = self.config_manager.current();
         let autostart_enabled = platform::autostart::is_enabled();
-        if let Ok(guard) = self.tray.lock() {
+        let (led, tooltip) = if let Ok(guard) = self.tray.lock() {
             if let Some(controller) = guard.as_ref() {
                 controller.update_status(
                     &profile,
                     paused,
+                    device_connected,
+                    has_error,
                     cfg.haptics.enabled,
                     autostart_enabled,
                     cfg.language,
-                );
+                )
+            } else {
+                let (l, label) =
+                    tray::resolve_status_led(paused, device_connected, has_error, cfg.language);
+                (
+                    l,
+                    format!("Philips SPK7858 Open Mouse — {profile} ({label})"),
+                )
+            }
+        } else {
+            let (l, label) =
+                tray::resolve_status_led(paused, device_connected, has_error, cfg.language);
+            (
+                l,
+                format!("Philips SPK7858 Open Mouse — {profile} ({label})"),
+            )
+        };
+
+        #[cfg(target_os = "linux")]
+        {
+            let led_key = led.as_str().to_string();
+            let changed = self
+                .last_gnome_panel_status
+                .lock()
+                .ok()
+                .is_some_and(|mut prev| {
+                    let next = (led_key.clone(), tooltip.clone());
+                    if prev.as_ref() == Some(&next) {
+                        false
+                    } else {
+                        *prev = Some(next);
+                        true
+                    }
+                });
+            if changed {
+                let exe = std::env::current_exe()
+                    .ok()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                platform::linux::gnome_ext::set_panel_status(&led_key, &tooltip, &exe);
             }
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (led, tooltip);
     }
 
     pub fn set_autostart_state(&self, enabled: bool) -> Result<(), String> {
@@ -188,6 +236,8 @@ impl AppState {
     }
 
     pub fn shutdown(&self) {
+        #[cfg(target_os = "linux")]
+        platform::linux::gnome_ext::clear_panel_status();
         if let Ok(mut guard) = self.engine.lock() {
             if let Some(mut rt) = guard.take() {
                 rt.stop();
@@ -536,6 +586,15 @@ impl EngineObserver for TauriEngineObserver {
             tracing::warn!(%err, "failed to emit engine://profile-changed");
         }
     }
+
+    fn on_device_connected(&self, connected: bool) {
+        let state = self.app.state::<AppState>();
+        let prev = state.device_connected.swap(connected, Ordering::AcqRel);
+        if prev != connected {
+            state.sync_tray();
+            let _ = self.app.emit("engine://status-changed", state.status_dto());
+        }
+    }
 }
 
 #[tauri::command]
@@ -699,6 +758,7 @@ pub fn run() {
 
     let active_profile = Arc::new(RwLock::new("Default".to_string()));
     let paused = Arc::new(AtomicBool::new(false));
+    let device_connected = Arc::new(AtomicBool::new(true));
     let manager_for_setup = Arc::clone(&config_manager);
     let profile_for_setup = Arc::clone(&active_profile);
 
@@ -716,10 +776,13 @@ pub fn run() {
             env_info,
             active_profile,
             paused,
+            device_connected,
             engine_error: Mutex::new(None),
             engine: Mutex::new(None),
             tray: Mutex::new(None),
             preview_audio: HapticAudioPlayer::start(),
+            #[cfg(target_os = "linux")]
+            last_gnome_panel_status: Mutex::new(None),
             _watcher: Mutex::new(None),
         })
         .on_window_event(|window, event| {
@@ -735,6 +798,8 @@ pub fn run() {
         })
         .setup(move |app| {
             let initial_cfg = manager_for_setup.current();
+            #[cfg(target_os = "linux")]
+            platform::linux::gnome_ext::sync_installed_files();
             if !cfg!(debug_assertions) {
                 if let Err(err) = platform::autostart::set_enabled(initial_cfg.autostart) {
                     tracing::warn!(%err, "failed to sync OS autostart state on startup");
@@ -796,6 +861,7 @@ pub fn run() {
                     }
                 }
             }
+            app.state::<AppState>().sync_tray();
 
             let app_handle = app.handle().clone();
             match manager_for_setup.start_watcher(move |updated_config| {

@@ -1,11 +1,22 @@
+import Clutter from "gi://Clutter";
 import Gio from "gi://Gio";
 import GLib from "gi://GLib";
 import Meta from "gi://Meta";
+import St from "gi://St";
 import * as Main from "resource:///org/gnome/shell/ui/main.js";
+import * as PanelMenu from "resource:///org/gnome/shell/ui/panelMenu.js";
 import { Extension } from "resource:///org/gnome/shell/extensions/extension.js";
 
 const DBUS_NAME = "dev.openmouse.GnomeIntegration";
 const DBUS_PATH = "/dev/openmouse/GnomeIntegration";
+const SNI_WATCHER_NAME = "org.kde.StatusNotifierWatcher";
+const APP_INSTANCE_NAME = "dev.openmouse.philips-spk7858.SingleInstance";
+
+const LED_COLORS = {
+  active: "#22c55e",
+  warning: "#f59e0b",
+  error: "#ef4444",
+};
 
 const DBUS_XML = `
 <node>
@@ -31,12 +42,51 @@ const DBUS_XML = `
       <arg type="s" direction="out" name="wm_class"/>
       <arg type="s" direction="out" name="title"/>
     </method>
+    <method name="SetStatus">
+      <arg type="s" direction="in" name="state"/>
+      <arg type="s" direction="in" name="tooltip"/>
+      <arg type="s" direction="in" name="exec_path"/>
+    </method>
+    <method name="ClearStatus"/>
   </interface>
 </node>`;
 
 export default class OpenMouseIntegrationExtension extends Extension {
   enable() {
     this._pending = null;
+    this._hasSniWatcher = false;
+    this._daemonRunning = false;
+    this._statusState = "active";
+    this._execPath = "";
+
+    this._createPanelIndicator();
+
+    this._sniWatchId = Gio.DBus.session.watch_name(
+      SNI_WATCHER_NAME,
+      Gio.BusNameWatcherFlags.NONE,
+      () => {
+        this._hasSniWatcher = true;
+        this._syncIndicatorVisibility();
+      },
+      () => {
+        this._hasSniWatcher = false;
+        this._syncIndicatorVisibility();
+      },
+    );
+
+    this._daemonWatchId = Gio.DBus.session.watch_name(
+      APP_INSTANCE_NAME,
+      Gio.BusNameWatcherFlags.NONE,
+      () => {
+        this._daemonRunning = true;
+        this._syncIndicatorVisibility();
+      },
+      () => {
+        this._daemonRunning = false;
+        this._syncIndicatorVisibility();
+      },
+    );
+
     this._dbus = Gio.DBusExportedObject.wrapJSObject(DBUS_XML, this);
     this._dbus.export(Gio.DBus.session, DBUS_PATH);
     this._nameId = Gio.bus_own_name(
@@ -67,6 +117,19 @@ export default class OpenMouseIntegrationExtension extends Extension {
       global.window_manager.disconnect(this._windowMappedId);
       this._windowMappedId = null;
     }
+    if (this._sniWatchId) {
+      Gio.DBus.session.unwatch_name(this._sniWatchId);
+      this._sniWatchId = null;
+    }
+    if (this._daemonWatchId) {
+      Gio.DBus.session.unwatch_name(this._daemonWatchId);
+      this._daemonWatchId = null;
+    }
+    if (this._indicator) {
+      this._indicator.destroy();
+      this._indicator = null;
+      this._ledDot = null;
+    }
     if (this._dbus) {
       this._dbus.unexport();
       this._dbus = null;
@@ -77,8 +140,79 @@ export default class OpenMouseIntegrationExtension extends Extension {
     }
   }
 
+  _createPanelIndicator() {
+    this._indicator = new PanelMenu.Button(0.0, "Philips SPK7858 Open Mouse", true);
+    const box = new St.BoxLayout({
+      style_class: "panel-status-indicators-box",
+      y_align: Clutter.ActorAlign.CENTER,
+    });
+    const icon = new St.Icon({
+      icon_name: "input-mouse-symbolic",
+      style_class: "system-status-icon",
+    });
+    this._ledDot = new St.Widget({
+      width: 7,
+      height: 7,
+      y_align: Clutter.ActorAlign.CENTER,
+      style: this._ledStyle("active"),
+    });
+    box.add_child(icon);
+    box.add_child(this._ledDot);
+    this._indicator.add_child(box);
+    this._indicator.accessible_name = "Philips SPK7858 Open Mouse";
+
+    this._indicator.connect("button-press-event", () => {
+      this._openSettings();
+      return Clutter.EVENT_STOP;
+    });
+
+    Main.panel.addToStatusArea("openmouse-status", this._indicator, 1, "right");
+    this._indicator.visible = false;
+  }
+
+  _ledStyle(state) {
+    const color = LED_COLORS[state] ?? LED_COLORS.active;
+    return `background-color: ${color}; border-radius: 99px; margin-left: 2px; margin-right: 4px; box-shadow: 0 0 4px ${color};`;
+  }
+
+  _syncIndicatorVisibility() {
+    if (!this._indicator) return;
+    // Show native GNOME Shell LED only when the daemon is alive and no AppIndicator watcher owns the tray.
+    this._indicator.visible =
+      this._daemonRunning && !this._hasSniWatcher && this._statusState !== "hidden";
+  }
+
+  _openSettings() {
+    try {
+      const cmd = this._execPath ? [this._execPath] : ["philips-spk7858-open-mouse"];
+      Gio.Subprocess.new(cmd, Gio.SubprocessFlags.NONE);
+    } catch {
+      // Ignore launch errors if binary moved before next sync.
+    }
+  }
+
   Ping() {
     return "ok";
+  }
+
+  SetStatus(state, tooltip, execPath) {
+    const normalized = state in LED_COLORS || state === "hidden" ? state : "active";
+    this._statusState = normalized;
+    if (execPath) {
+      this._execPath = execPath;
+    }
+    if (this._ledDot && normalized !== "hidden") {
+      this._ledDot.set_style(this._ledStyle(normalized));
+    }
+    if (this._indicator && tooltip) {
+      this._indicator.accessible_name = tooltip;
+    }
+    this._syncIndicatorVisibility();
+  }
+
+  ClearStatus() {
+    this._statusState = "hidden";
+    this._syncIndicatorVisibility();
   }
 
   GetPointerAndWorkArea() {

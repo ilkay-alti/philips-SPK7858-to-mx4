@@ -2,6 +2,21 @@
 
 All notable changes to **Philips SPK7858 Open Mouse** are documented in this file.
 
+## [1.2.1] - 2026-12-27
+
+### Added
+
+- **Live 3-State Status LED Indicator (System Tray & GNOME Top Bar):**
+  - Renders a crisp anti-aliased status LED dot directly on the cross-platform System Tray icon (green = active/connected, amber = paused/reconnecting, red = error) across Windows, Ubuntu, KDE, and GNOME with AppIndicator.
+  - Added a native GNOME Shell top-bar `PanelMenu.Button` LED indicator inside `openmouse-integration@openmouse.dev` that automatically hides when `org.kde.StatusNotifierWatcher` (AppIndicator) is active — zero duplicate icons.
+  - Automatically syncs already-installed GNOME companion extension files on app upgrade (`sync_installed_files()`).
+- **Automatic Linux `evdev` Hotplug & Suspend/Resume Reconnection:**
+  - `LinuxInputInterceptor` now watches for USB receiver disconnects/suspends and reconnects automatically with bounded backoff (`500ms → 1500ms → 3000ms`), reporting live connection transitions to the status LED.
+
+### Fixed
+
+- **GNOME Wayland Login Autostart Race:** `LinuxWindowWatcher` retries D-Bus extension discovery for up to 30 seconds at startup so per-app profiles activate reliably on login.
+
 ## [1.2.0] - 2026-12-26
 
 ### Added

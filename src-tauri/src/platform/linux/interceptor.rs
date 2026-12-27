@@ -13,7 +13,8 @@ use evdev::{
 
 use crate::platform::linux::keymap::evdev_key_to_mouse_button;
 use crate::platform::{
-    InputCallback, InputInterceptor, InterceptDecision, PlatformError, RawInputEvent,
+    ConnectionCallback, InputCallback, InputInterceptor, InterceptDecision, PlatformError,
+    RawInputEvent,
 };
 
 pub const VIRTUAL_DEVICE_PREFIX: &str = "OpenMouse Virtual";
@@ -550,6 +551,7 @@ pub struct LinuxInputInterceptor {
     stop_fd: Option<Arc<StopEventFd>>,
     worker: Option<JoinHandle<()>>,
     matched_device: Option<InputDeviceDescriptor>,
+    connection_cb: Option<ConnectionCallback>,
 }
 
 impl LinuxInputInterceptor {
@@ -559,6 +561,7 @@ impl LinuxInputInterceptor {
             stop_fd: None,
             worker: None,
             matched_device: None,
+            connection_cb: None,
         }
     }
 
@@ -574,6 +577,9 @@ impl Default for LinuxInputInterceptor {
 }
 
 impl InputInterceptor for LinuxInputInterceptor {
+    fn set_connection_callback(&mut self, cb: ConnectionCallback) {
+        self.connection_cb = Some(cb);
+    }
     fn start(&mut self, device_filter: &str, callback: InputCallback) -> Result<(), PlatformError> {
         if self.running.load(Ordering::Acquire) {
             self.stop()?;
@@ -608,6 +614,10 @@ impl InputInterceptor for LinuxInputInterceptor {
         self.running.store(true, Ordering::Release);
         let running = Arc::clone(&self.running);
         let filter = device_filter.to_string();
+        let connection_cb = self.connection_cb.clone();
+        if let Some(ref cb) = connection_cb {
+            cb(initial.is_some());
+        }
 
         let handle = thread::Builder::new()
             .name("openmouse-evdev".to_string())
@@ -638,6 +648,9 @@ impl InputInterceptor for LinuxInputInterceptor {
                                 );
                                 active = Some((grabbed, virtual_mouse));
                                 attempt = 0;
+                                if let Some(ref cb) = connection_cb {
+                                    cb(true);
+                                }
                             }
                             Ok(None) => {
                                 tracing::debug!(
@@ -745,6 +758,9 @@ impl InputInterceptor for LinuxInputInterceptor {
                         packet_buf.clear();
                         forwarded_buf.clear();
                         attempt = 0;
+                        if let Some(ref cb) = connection_cb {
+                            cb(false);
+                        }
                     }
                 }
                 // Any active `grabbed` drops here, invoking `ungrab()`.
