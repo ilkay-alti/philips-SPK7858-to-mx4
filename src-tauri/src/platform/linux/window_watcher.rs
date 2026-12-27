@@ -14,6 +14,37 @@ use crate::platform::{PlatformError, WindowWatcher};
 
 const WATCH_POLL_INTERVAL_MS: u64 = 300;
 
+fn probe_gnome_wayland_backend() -> LinuxWindowBackend {
+    if crate::platform::linux::gnome_ext::is_active() {
+        LinuxWindowBackend::GnomeOpenMouseDbus
+    } else if query_gnome_focused_window().is_some() {
+        LinuxWindowBackend::GnomeFocusedWindowDbus
+    } else if query_gnome_window_calls().is_some() {
+        LinuxWindowBackend::GnomeWindowCallsDbus
+    } else {
+        LinuxWindowBackend::Unavailable
+    }
+}
+
+fn run_watch_loop(
+    backend: LinuxWindowBackend,
+    running: &Arc<AtomicBool>,
+    tx: &Sender<ActiveWindowInfo>,
+) {
+    let mut last: Option<ActiveWindowInfo> = None;
+    while running.load(Ordering::Acquire) {
+        if let Some(current) = query_active_window(backend) {
+            if last.as_ref() != Some(&current) {
+                last = Some(current.clone());
+                if tx.send(current).is_err() {
+                    break;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(WATCH_POLL_INTERVAL_MS));
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinuxWindowBackend {
     GnomeOpenMouseDbus,
@@ -56,17 +87,7 @@ impl LinuxWindowWatcher {
                 }
             }
             LinuxSessionKind::Wayland => match self.desktop {
-                LinuxDesktop::Gnome => {
-                    if crate::platform::linux::gnome_ext::is_active() {
-                        LinuxWindowBackend::GnomeOpenMouseDbus
-                    } else if query_gnome_focused_window().is_some() {
-                        LinuxWindowBackend::GnomeFocusedWindowDbus
-                    } else if query_gnome_window_calls().is_some() {
-                        LinuxWindowBackend::GnomeWindowCallsDbus
-                    } else {
-                        LinuxWindowBackend::Unavailable
-                    }
-                }
+                LinuxDesktop::Gnome => probe_gnome_wayland_backend(),
                 LinuxDesktop::Hyprland => {
                     if command_succeeds("hyprctl", &["activewindow", "-j"]) {
                         LinuxWindowBackend::HyprlandIpc
@@ -105,16 +126,58 @@ impl WindowWatcher for LinuxWindowWatcher {
 
         if backend == LinuxWindowBackend::Unavailable {
             if self.session == LinuxSessionKind::Wayland && self.desktop == LinuxDesktop::Gnome {
-                tracing::info!(
-                    "GNOME Wayland restricts active window queries by default; install 'Focused Window D-Bus' or 'Window Calls' GNOME extension for app-specific profiles (using Default profile)"
+                tracing::debug!(
+                    "GNOME Wayland active window D-Bus backend not ready at startup; retrying for up to 30s"
                 );
-            } else {
-                tracing::info!(
-                    session = ?self.session,
-                    desktop = ?self.desktop,
-                    "no active window query backend detected; using Default profile"
-                );
+                self.running.store(true, Ordering::Release);
+                let running = Arc::clone(&self.running);
+                let handle = thread::Builder::new()
+                    .name("openmouse-winwatch".to_string())
+                    .spawn(move || {
+                        const MAX_RETRIES: u32 = 15;
+                        const RETRY_DELAY_MS: u64 = 2000;
+                        const SLEEP_SLICE_MS: u64 = 250;
+
+                        let mut resolved = LinuxWindowBackend::Unavailable;
+                        for _ in 0..MAX_RETRIES {
+                            let mut waited = 0;
+                            while waited < RETRY_DELAY_MS {
+                                if !running.load(Ordering::Acquire) {
+                                    return;
+                                }
+                                thread::sleep(Duration::from_millis(SLEEP_SLICE_MS));
+                                waited += SLEEP_SLICE_MS;
+                            }
+                            let candidate = probe_gnome_wayland_backend();
+                            if candidate != LinuxWindowBackend::Unavailable {
+                                resolved = candidate;
+                                break;
+                            }
+                        }
+
+                        if resolved == LinuxWindowBackend::Unavailable {
+                            tracing::info!(
+                                "GNOME Wayland restricts active window queries by default; install 'Focused Window D-Bus' or 'Window Calls' GNOME extension for app-specific profiles (using Default profile)"
+                            );
+                            return;
+                        }
+
+                        tracing::info!(
+                            backend = ?resolved,
+                            "connected to Linux active window watcher after startup delay"
+                        );
+                        run_watch_loop(resolved, &running, &tx);
+                    })
+                    .map_err(PlatformError::Io)?;
+                self.worker = Some(handle);
+                return Ok(());
             }
+
+            tracing::info!(
+                session = ?self.session,
+                desktop = ?self.desktop,
+                "no active window query backend detected; using Default profile"
+            );
             return Ok(());
         }
 
@@ -124,20 +187,7 @@ impl WindowWatcher for LinuxWindowWatcher {
 
         let handle = thread::Builder::new()
             .name("openmouse-winwatch".to_string())
-            .spawn(move || {
-                let mut last: Option<ActiveWindowInfo> = None;
-                while running.load(Ordering::Acquire) {
-                    if let Some(current) = query_active_window(backend) {
-                        if last.as_ref() != Some(&current) {
-                            last = Some(current.clone());
-                            if tx.send(current).is_err() {
-                                break;
-                            }
-                        }
-                    }
-                    thread::sleep(Duration::from_millis(WATCH_POLL_INTERVAL_MS));
-                }
-            })
+            .spawn(move || run_watch_loop(backend, &running, &tx))
             .map_err(PlatformError::Io)?;
 
         self.worker = Some(handle);

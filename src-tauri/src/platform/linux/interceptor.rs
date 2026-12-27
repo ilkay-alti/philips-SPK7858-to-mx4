@@ -325,7 +325,11 @@ impl Drop for GrabbedDevice {
     fn drop(&mut self) {
         if self.device.is_grabbed() {
             if let Err(err) = self.device.ungrab() {
-                tracing::warn!(%err, path = %self.path.display(), "failed to ungrab evdev device on drop");
+                if err.raw_os_error() == Some(libc::ENODEV) {
+                    tracing::debug!(%err, path = %self.path.display(), "evdev device already detached before ungrab");
+                } else {
+                    tracing::warn!(%err, path = %self.path.display(), "failed to ungrab evdev device on drop");
+                }
             } else {
                 tracing::debug!(path = %self.path.display(), "released evdev grab cleanly");
             }
@@ -458,6 +462,67 @@ fn wait_for_evdev_or_stop(evdev_fd: i32, stop_fd: i32) -> io::Result<PollOutcome
     Ok(PollOutcome::Retry)
 }
 
+/// Pure backoff curve for hotplug / suspend-resume reconnection attempts.
+fn next_reconnect_delay_ms(attempt: u32) -> i32 {
+    match attempt {
+        0..=4 => 500,
+        5..=14 => 1500,
+        _ => 3000,
+    }
+}
+
+/// Sleeps up to `timeout_ms`, returning `true` immediately if `stop_fd` is signaled.
+fn wait_stop_or_timeout(stop_fd: i32, timeout_ms: i32) -> bool {
+    let mut pfd = libc::pollfd {
+        fd: stop_fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+    rc > 0 && (pfd.revents & libc::POLLIN) != 0
+}
+
+fn try_open_matching_device(
+    device_filter: &str,
+) -> Result<Option<(GrabbedDevice, VirtualDevice, InputDeviceDescriptor)>, PlatformError> {
+    let devices = discover_input_devices();
+    let Some((selected, used_vendor_fallback)) = select_matching_device(&devices, device_filter)
+    else {
+        return Ok(None);
+    };
+
+    if used_vendor_fallback {
+        tracing::info!(
+            filter = %device_filter,
+            actual_name = %selected.name,
+            path = %selected.path.display(),
+            "matched pointer device via vendor token fallback"
+        );
+    } else {
+        tracing::info!(
+            name = %selected.name,
+            path = %selected.path.display(),
+            hwheel = selected.has_hwheel,
+            side_buttons = selected.has_side_buttons,
+            "matched physical pointer device"
+        );
+    }
+
+    let device =
+        Device::open(&selected.path).map_err(|err| map_evdev_io_error(err, &selected.path))?;
+    let virtual_mouse = create_passthrough_virtual_mouse(&device)?;
+    let grabbed = GrabbedDevice::grab(device, selected.path.clone())?;
+    Ok(Some((grabbed, virtual_mouse, selected.clone())))
+}
+
+fn check_uinput_accessible() -> Result<(), PlatformError> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/uinput")
+        .map(|_| ())
+        .map_err(map_uinput_io_error)
+}
+
 fn map_evdev_io_error(err: io::Error, path: &Path) -> PlatformError {
     if err.kind() == io::ErrorKind::PermissionDenied {
         PlatformError::PermissionDenied(format!(
@@ -521,38 +586,28 @@ impl InputInterceptor for LinuxInputInterceptor {
             ));
         }
 
-        let (selected, used_vendor_fallback) = select_matching_device(&devices, device_filter)
-            .ok_or_else(|| PlatformError::DeviceNotFound(device_filter.to_string()))?;
-
-        if used_vendor_fallback {
-            tracing::info!(
-                filter = %device_filter,
-                actual_name = %selected.name,
-                path = %selected.path.display(),
-                "matched pointer device via vendor token fallback"
-            );
-        } else {
-            tracing::info!(
-                name = %selected.name,
-                path = %selected.path.display(),
-                hwheel = selected.has_hwheel,
-                side_buttons = selected.has_side_buttons,
-                "matched physical pointer device"
-            );
-        }
-
-        let device =
-            Device::open(&selected.path).map_err(|err| map_evdev_io_error(err, &selected.path))?;
-        let mut virtual_mouse = create_passthrough_virtual_mouse(&device)?;
-        let mut grabbed = GrabbedDevice::grab(device, selected.path.clone())?;
+        let initial = match try_open_matching_device(device_filter)? {
+            Some((grabbed, virtual_mouse, selected)) => {
+                self.matched_device = Some(selected);
+                Some((grabbed, virtual_mouse))
+            }
+            None => {
+                check_uinput_accessible()?;
+                tracing::info!(
+                    filter = %device_filter,
+                    "pointer device not connected yet; waiting for hotplug"
+                );
+                None
+            }
+        };
 
         let stop_fd = Arc::new(StopEventFd::new().map_err(PlatformError::Io)?);
         let stop_fd_worker = Arc::clone(&stop_fd);
 
-        self.matched_device = Some(selected.clone());
         self.stop_fd = Some(stop_fd);
         self.running.store(true, Ordering::Release);
         let running = Arc::clone(&self.running);
+        let filter = device_filter.to_string();
 
         let handle = thread::Builder::new()
             .name("openmouse-evdev".to_string())
@@ -560,60 +615,139 @@ impl InputInterceptor for LinuxInputInterceptor {
                 let mut processor = PacketProcessor::default();
                 let mut packet_buf: Vec<InputEvent> = Vec::with_capacity(16);
                 let mut forwarded_buf: Vec<InputEvent> = Vec::with_capacity(16);
-                let fd = grabbed.device.as_raw_fd();
+                let mut active = initial;
+                let mut attempt: u32 = 0;
                 let stop_raw_fd = stop_fd_worker.raw_fd();
 
                 while running.load(Ordering::Acquire) {
-                    match wait_for_evdev_or_stop(fd, stop_raw_fd) {
-                        Ok(PollOutcome::DeviceReadable) => {}
-                        Ok(PollOutcome::StopRequested) => break,
-                        Ok(PollOutcome::Retry) => continue,
-                        Err(err) => {
-                            tracing::error!(%err, "evdev poll failed; releasing grab");
+                    if active.is_none() {
+                        if wait_stop_or_timeout(stop_raw_fd, next_reconnect_delay_ms(attempt)) {
                             break;
                         }
-                    }
-
-                    match grabbed.device.fetch_events() {
-                        Ok(events) => {
-                            for ev in events {
-                                if matches!(
-                                    ev.destructure(),
-                                    EventSummary::Synchronization(
-                                        _,
-                                        SynchronizationCode::SYN_REPORT,
-                                        _
-                                    )
-                                ) {
-                                    if !packet_buf.is_empty() {
-                                        processor.process_packet_into(
-                                            &packet_buf,
-                                            &callback,
-                                            &mut forwarded_buf,
-                                        );
-                                        if !forwarded_buf.is_empty() {
-                                            if let Err(err) = virtual_mouse.emit(&forwarded_buf) {
-                                                tracing::error!(
-                                                    %err,
-                                                    "uinput passthrough emit failed"
-                                                );
-                                            }
-                                        }
-                                        packet_buf.clear();
-                                    }
+                        if !running.load(Ordering::Acquire) {
+                            break;
+                        }
+                        attempt = attempt.saturating_add(1);
+                        match try_open_matching_device(&filter) {
+                            Ok(Some((grabbed, virtual_mouse, selected))) => {
+                                tracing::info!(
+                                    name = %selected.name,
+                                    path = %selected.path.display(),
+                                    attempts = attempt,
+                                    "reconnected to physical pointer device"
+                                );
+                                active = Some((grabbed, virtual_mouse));
+                                attempt = 0;
+                            }
+                            Ok(None) => {
+                                tracing::debug!(
+                                    filter = %filter,
+                                    attempt,
+                                    "pointer device still absent; continuing hotplug watch"
+                                );
+                            }
+                            Err(err) => {
+                                if attempt == 1 {
+                                    tracing::warn!(
+                                        %err,
+                                        filter = %filter,
+                                        "evdev reconnect attempt failed; will retry"
+                                    );
                                 } else {
-                                    packet_buf.push(ev);
+                                    tracing::debug!(
+                                        %err,
+                                        filter = %filter,
+                                        attempt,
+                                        "evdev reconnect attempt failed; will retry"
+                                    );
                                 }
                             }
                         }
-                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
-                        Err(err) => {
-                            tracing::error!(%err, "evdev read failed (device disconnected?); releasing grab");
-                            break;
+                        continue;
+                    }
+
+                    let mut disconnected = false;
+                    let mut stop_requested = false;
+                    if let Some((ref mut grabbed, ref mut virtual_mouse)) = active {
+                        let fd = grabbed.device.as_raw_fd();
+                        while running.load(Ordering::Acquire) {
+                            match wait_for_evdev_or_stop(fd, stop_raw_fd) {
+                                Ok(PollOutcome::DeviceReadable) => {}
+                                Ok(PollOutcome::StopRequested) => {
+                                    stop_requested = true;
+                                    break;
+                                }
+                                Ok(PollOutcome::Retry) => continue,
+                                Err(err) => {
+                                    tracing::warn!(
+                                        %err,
+                                        "evdev device disconnected (USB replug or suspend); waiting to reconnect"
+                                    );
+                                    disconnected = true;
+                                    break;
+                                }
+                            }
+
+                            match grabbed.device.fetch_events() {
+                                Ok(events) => {
+                                    for ev in events {
+                                        if matches!(
+                                            ev.destructure(),
+                                            EventSummary::Synchronization(
+                                                _,
+                                                SynchronizationCode::SYN_REPORT,
+                                                _
+                                            )
+                                        ) {
+                                            if !packet_buf.is_empty() {
+                                                processor.process_packet_into(
+                                                    &packet_buf,
+                                                    &callback,
+                                                    &mut forwarded_buf,
+                                                );
+                                                if !forwarded_buf.is_empty() {
+                                                    if let Err(err) =
+                                                        virtual_mouse.emit(&forwarded_buf)
+                                                    {
+                                                        tracing::error!(
+                                                            %err,
+                                                            "uinput passthrough emit failed"
+                                                        );
+                                                    }
+                                                }
+                                                packet_buf.clear();
+                                            }
+                                        } else {
+                                            packet_buf.push(ev);
+                                        }
+                                    }
+                                }
+                                Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
+                                Err(err) => {
+                                    tracing::warn!(
+                                        %err,
+                                        "evdev read failed (USB replug or suspend); waiting to reconnect"
+                                    );
+                                    disconnected = true;
+                                    break;
+                                }
+                            }
                         }
                     }
+
+                    if stop_requested {
+                        break;
+                    }
+                    if disconnected {
+                        // Drops `GrabbedDevice` (safe ungrab) and `VirtualDevice` cleanly before re-opening.
+                        active = None;
+                        processor = PacketProcessor::default();
+                        packet_buf.clear();
+                        forwarded_buf.clear();
+                        attempt = 0;
+                    }
                 }
-                // `grabbed` drops here, invoking `ungrab()`.
+                // Any active `grabbed` drops here, invoking `ungrab()`.
             })
             .map_err(PlatformError::Io)?;
 
@@ -844,5 +978,27 @@ mod tests {
         ];
         processor.process_packet_into(&p_vw, &cb, &mut buf);
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn reconnect_backoff_scales_and_caps() {
+        assert_eq!(next_reconnect_delay_ms(0), 500);
+        assert_eq!(next_reconnect_delay_ms(4), 500);
+        assert_eq!(next_reconnect_delay_ms(5), 1500);
+        assert_eq!(next_reconnect_delay_ms(14), 1500);
+        assert_eq!(next_reconnect_delay_ms(15), 3000);
+        assert_eq!(next_reconnect_delay_ms(100), 3000);
+    }
+
+    #[test]
+    fn wait_stop_or_timeout_wakes_immediately_on_stop_signal() {
+        let stop_fd = StopEventFd::new().expect("eventfd should succeed on Linux");
+        stop_fd.signal();
+        let start = std::time::Instant::now();
+        assert!(wait_stop_or_timeout(stop_fd.raw_fd(), 500));
+        assert!(start.elapsed() < std::time::Duration::from_millis(100));
+
+        let idle_fd = StopEventFd::new().expect("eventfd should succeed on Linux");
+        assert!(!wait_stop_or_timeout(idle_fd.raw_fd(), 5));
     }
 }
